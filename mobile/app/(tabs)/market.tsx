@@ -8,7 +8,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
-  listMarketplace, createListing, deleteListing, markListingSold, getListing,
+  listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
   photoUrl, MARKET_CATEGORIES,
 } from '../marketApi.js';
 
@@ -78,6 +78,8 @@ export default function MarketScreen() {
   const [cDesc, setCDesc] = useState('');
   const [cContact, setCContact] = useState('');
   const [posting, setPosting] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [titleError, setTitleError] = useState('');
 
   useEffect(() => {
     AsyncStorage.getItem('userId').then(setMyUserId);
@@ -137,11 +139,28 @@ export default function MarketScreen() {
   const resetCreate = () => {
     setCPhoto(null); setCTitle(''); setCPrice('');
     setCCategory('Other'); setCDesc(''); setCContact('');
+    setEditing(null); setTitleError('');
   };
 
+  const openEdit = (listing) => {
+    setEditing(listing);
+    setCPhoto(null);
+    setCTitle(listing.title || '');
+    setCPrice(listing.price != null ? String(listing.price) : '');
+    setCCategory(listing.category || 'Other');
+    setCDesc(listing.description || '');
+    setCContact(listing.contact_info || '');
+    setTitleError('');
+    setSelected(null);
+    setShowCreate(true);
+  };
+  
   const handlePost = async () => {
-    if (!cPhoto) { showAlert('Photo required', 'Add one photo of the item.'); return; }
-    if (!cTitle.trim()) { showAlert('Title required', 'Give your listing a title.'); return; }
+    if (!editing && !cPhoto) { showAlert('Photo required', 'Add one photo of the item.'); return; }
+    if (!cTitle.trim()) {
+      if (editing) { setTitleError('Listing title is required'); return; }
+      showAlert('Title required', 'Give your listing a title.'); return;
+    }
     if (!cDesc.trim()) { showAlert('Description required', 'Describe the item.'); return; }
     if (!cContact.trim()) { showAlert('Contact info required', 'Tell buyers how to reach you.'); return; }
     const price = parseFloat(cPrice);
@@ -150,16 +169,29 @@ export default function MarketScreen() {
     }
     setPosting(true);
     try {
-      await createListing({
-        photoUri: cPhoto, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
-        description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
-      });
-      setShowCreate(false);
-      resetCreate();
-      load();
-      showAlert('Posted', 'Your listing is live on the marketplace.');
+      if (editing) {
+        const updated = await updateListing(editing.id, {
+          photoUri: cPhoto, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
+          description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
+        });
+        setShowCreate(false);
+        resetCreate();
+        setSelected(updated);
+        load();
+        showAlert('Saved', 'Your listing has been updated.');
+      } else {
+        await createListing({
+          photoUri: cPhoto, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
+          description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
+        });
+        setShowCreate(false);
+        resetCreate();
+        load();
+        showAlert('Posted', 'Your listing is live on the marketplace.');
+      }
     } catch (e) {
-      showAlert('Post failed', e.message || 'Could not post your listing.');
+      showAlert(editing ? 'Save failed' : 'Post failed',
+        e.message || (editing ? 'Could not save your listing.' : 'Could not post your listing.'));
     } finally {
       setPosting(false);
     }
@@ -326,6 +358,11 @@ export default function MarketScreen() {
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
                   {isMineSelected && (
                     <View style={styles.ownerBtns}>
+                      {!selected.is_sold && (
+                        <TouchableOpacity style={styles.editBtn} onPress={() => openEdit(selected)}>
+                          <Text style={styles.editBtnText}>Edit</Text>
+                        </TouchableOpacity>
+                      )}
                       <TouchableOpacity style={styles.soldBtn} onPress={() => handleToggleSold(selected)}>
                         <Text style={styles.soldBtnText}>
                           {selected.is_sold ? 'Mark available' : 'Mark sold'}
@@ -365,22 +402,28 @@ export default function MarketScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.detailBox}>
             <ScrollView contentContainerStyle={{ paddingBottom: 8 }}>
-              <Text style={styles.createTitle}>New Listing</Text>
+            <Text style={styles.createTitle}>{editing ? 'Edit Listing' : 'New Listing'}</Text>
               <TouchableOpacity style={styles.photoBox} onPress={takePhoto} activeOpacity={0.8}>
-                {cPhoto ? (
-                  <Image source={{ uri: cPhoto }} style={styles.photoPreview} resizeMode="cover" />
-                ) : (
-                  <>
-                    <Text style={styles.photoBoxCam}>📷</Text>
-                    <Text style={styles.photoBoxT1}>Tap to take a photo</Text>
-                    <Text style={styles.photoBoxT2}>1 photo per listing</Text>
-                  </>
-                )}
+              {cPhoto ? (
+                <Image source={{ uri: cPhoto }} style={styles.photoPreview} resizeMode="cover" />
+              ) : editing && photoUrl(editing.photo_url) ? (
+                <Image source={{ uri: photoUrl(editing.photo_url) }} style={styles.photoPreview} resizeMode="cover" />
+              ) : (
+                <>
+                  <Text style={styles.photoBoxCam}>📷</Text>
+                  <Text style={styles.photoBoxT1}>Tap to take a photo</Text>
+                  <Text style={styles.photoBoxT2}>1 photo per listing</Text>
+                </>
+              )}
               </TouchableOpacity>
-              <Text style={styles.camNote}>📷 Camera only — no gallery uploads, so buyers know every listing is real.</Text>
+              <Text style={styles.camNote}>{editing && !cPhoto
+                ? 'Current photo shown — tap it to take a new one, or leave it as is.'
+                : '📷 Camera only — no gallery uploads, so buyers know every listing is real.'}</Text>
               <Text style={styles.flabel}>Title</Text>
               <TextInput style={styles.field} placeholder="What are you selling?"
-                placeholderTextColor="#8e8e93" value={cTitle} onChangeText={setCTitle} maxLength={120} />
+                placeholderTextColor="#8e8e93" value={cTitle} maxLength={120}
+                onChangeText={(t) => { setCTitle(t); if (titleError) setTitleError(''); }} />
+              {titleError ? <Text style={styles.titleError}>{titleError}</Text> : null}
               <Text style={styles.flabel}>Price</Text>
               <TextInput style={styles.field} placeholder="$ 0" placeholderTextColor="#8e8e93"
                 value={cPrice} onChangeText={setCPrice} keyboardType="decimal-pad" />
@@ -402,7 +445,7 @@ export default function MarketScreen() {
                 placeholderTextColor="#8e8e93" value={cContact} onChangeText={setCContact} />
               <TouchableOpacity style={[styles.postBtn, posting && { opacity: 0.6 }]}
                 onPress={handlePost} disabled={posting} activeOpacity={0.85}>
-                <Text style={styles.postBtnText}>{posting ? 'Posting…' : 'Post Listing'}</Text>
+                <Text style={styles.postBtnText}>{posting ? (editing ? 'Saving…' : 'Posting…') : (editing ? 'Save Changes' : 'Post Listing')}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.cancelBtn} onPress={() => { setShowCreate(false); resetCreate(); }}>
                 <Text style={styles.cancelBtnText}>Cancel</Text>
@@ -478,6 +521,9 @@ const styles = StyleSheet.create({
   soldBtnText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },
   deleteBtn: { flex: 1, backgroundColor: 'transparent', borderWidth: 1, borderColor: '#5a2a2a', borderRadius: 10, padding: 13, alignItems: 'center' },
   deleteBtnText: { color: '#ff8a8a', fontWeight: '700', fontSize: 14 },
+  editBtn: { flex: 1, backgroundColor: '#2c2c2e', borderRadius: 10, padding: 13, alignItems: 'center' },
+  editBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  titleError: { color: '#ff8a8a', fontSize: 13, marginHorizontal: 18, marginTop: 6 },
   closeBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 14, alignItems: 'center', marginTop: 14 },
   closeBtnText: { color: '#121212', fontWeight: '800', fontSize: 15 },
   createTitle: { color: '#fff', fontSize: 20, fontWeight: '800', padding: 18, paddingBottom: 6 },
