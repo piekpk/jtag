@@ -44,6 +44,13 @@ export default function SquadProfileScreen() {
   const [invitingId, setInvitingId] = useState(null);
   const [invitedIds, setInvitedIds] = useState([]);
   const [inviteError, setInviteError] = useState('');
+  // Leader controls (S5.2, #51): edit form state. These controls are
+  // rendered only when squad.my_role === 'leader' (see below); the
+  // backend endpoints from S5.1 (#50) also enforce leader-only.
+  const [showEdit, setShowEdit] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editPrivate, setEditPrivate] = useState(false);
 
   const loadSquad = useCallback(async () => {
     try {
@@ -230,6 +237,139 @@ export default function SquadProfileScreen() {
     );
   };
 
+  // --- Leader actions (S5.2, #51), wired to the S5.1 (#50) endpoints.
+  // Each reloads the squad afterwards so roles and counts update.
+  const openEdit = () => {
+    setEditName(squad.name);
+    setEditDescription(squad.description || '');
+    setEditPrivate(!!squad.is_private);
+    setShowEdit(true);
+  };
+
+  const handleSaveEdit = async () => {
+    setActionError('');
+    setIsActing(true);
+    try {
+      const headers = await getAuthHeaders();
+      const response = await fetch(`${API_URL}/squads/${id}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          name: editName.trim(),
+          description: editDescription.trim(),
+          is_private: editPrivate,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setActionError(data.detail || 'Could not save squad changes. Please try again.');
+        return;
+      }
+      setShowEdit(false);
+      await loadSquad();
+    } catch (e) {
+      setActionError('Network error. Could not reach the server.');
+    } finally {
+      setIsActing(false);
+    }
+  };
+
+  const doRemoveMember = async (userId) => {
+    setActionError('');
+    setIsActing(true);
+    try {
+      const headers = await getAuthHeaders();
+      const response = await fetch(`${API_URL}/squads/${id}/members/${userId}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setActionError(data.detail || 'Could not remove that member. Please try again.');
+        return;
+      }
+      await loadSquad();
+    } catch (e) {
+      setActionError('Network error. Could not reach the server.');
+    } finally {
+      setIsActing(false);
+    }
+  };
+
+  const confirmRemoveMember = (item) => {
+    showAlert(
+      `Remove ${item.display_name || 'Fellow Jeeper'}?`,
+      'They will no longer be a member of this squad.',
+      [
+        { text: 'Cancel' },
+        { text: 'Remove', onPress: () => doRemoveMember(item.user_id) },
+      ]
+    );
+  };
+
+  const doTransfer = async (userId) => {
+    setActionError('');
+    setIsActing(true);
+    try {
+      const headers = await getAuthHeaders();
+      const response = await fetch(`${API_URL}/squads/${id}/transfer`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ user_id: userId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setActionError(data.detail || 'Could not transfer leadership. Please try again.');
+        return;
+      }
+      await loadSquad();
+    } catch (e) {
+      setActionError('Network error. Could not reach the server.');
+    } finally {
+      setIsActing(false);
+    }
+  };
+
+  const confirmTransfer = (item) => {
+    showAlert(
+      `Make ${item.display_name || 'Fellow Jeeper'} the leader?`,
+      'You will become a regular member of this squad.',
+      [
+        { text: 'Cancel' },
+        { text: 'Transfer', onPress: () => doTransfer(item.user_id) },
+      ]
+    );
+  };
+
+  const doDeleteSquad = async () => {
+    setActionError('');
+    setIsActing(true);
+    try {
+      const headers = await getAuthHeaders();
+      const response = await fetch(`${API_URL}/squads/${id}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setActionError(data.detail || 'Could not delete this squad. Please try again.');
+        return;
+      }
+      router.back();
+    } catch (e) {
+      setActionError('Network error. Could not reach the server.');
+    } finally {
+      setIsActing(false);
+    }
+  };
+
+  const confirmDeleteSquad = () => {
+    showAlert('Delete this squad?', 'This permanently deletes the squad and all its memberships.', [
+      { text: 'Cancel' },
+      { text: 'Delete', onPress: doDeleteSquad },
+    ]);
+  };
+
   if (status === 'loading') {
     return (
       <View style={[styles.container, styles.centered]}>
@@ -275,6 +415,11 @@ export default function SquadProfileScreen() {
     );
   }
 
+  // Permission boundary (S5.2, #51): leader-only controls below are
+  // conditionally rendered on this flag -- non-leaders never see
+  // them in the UI at all (not disabled, not greyed out).
+  const isLeader = squad.my_role === 'leader';
+
   const renderMember = ({ item }) => (
     <View style={styles.memberCard}>
       <View style={styles.memberAvatarContainer}>
@@ -305,6 +450,24 @@ export default function SquadProfileScreen() {
         <Text style={styles.joinedText}>
           Joined {new Date(item.joined_at).toLocaleDateString()}
         </Text>
+      ) : null}
+      {isLeader && item.role !== 'leader' ? (
+        <View style={styles.memberActions}>
+          <TouchableOpacity
+            style={styles.memberActionBtn}
+            onPress={() => confirmTransfer(item)}
+            disabled={isActing}
+          >
+            <Text style={styles.memberActionText}>Make Leader</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.memberActionBtn}
+            onPress={() => confirmRemoveMember(item)}
+            disabled={isActing}
+          >
+            <Text style={[styles.memberActionText, styles.memberActionDanger]}>Remove</Text>
+          </TouchableOpacity>
+        </View>
       ) : null}
     </View>
   );
@@ -414,6 +577,62 @@ export default function SquadProfileScreen() {
                   ) : null}
                 </View>
               ) : null}
+              {/* Leader controls (S5.2, #51): rendered ONLY for the
+                  leader. Edit/Delete use the #50 endpoints and the
+                  leader-only DELETE /squads/{id} from S2.8 (#102). */}
+              {isLeader ? (
+                <View style={styles.leaderPanel}>
+                  <TouchableOpacity
+                    style={styles.editBtn}
+                    onPress={() => (showEdit ? setShowEdit(false) : openEdit())}
+                  >
+                    <Text style={styles.editBtnText}>{showEdit ? 'Close Edit' : 'Edit Squad'}</Text>
+                  </TouchableOpacity>
+                  {showEdit ? (
+                    <View style={styles.editForm}>
+                      <TextInput
+                        style={styles.inviteInput}
+                        value={editName}
+                        onChangeText={setEditName}
+                        placeholder="Squad name"
+                        placeholderTextColor="#8e8e93"
+                      />
+                      <TextInput
+                        style={[styles.inviteInput, styles.editDescriptionInput]}
+                        value={editDescription}
+                        onChangeText={setEditDescription}
+                        placeholder="Description"
+                        placeholderTextColor="#8e8e93"
+                        multiline
+                      />
+                      <TouchableOpacity
+                        style={styles.privateToggle}
+                        onPress={() => setEditPrivate((prev) => !prev)}
+                      >
+                        <Text style={styles.privateToggleText}>
+                          Private squad: {editPrivate ? 'On' : 'Off'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.saveEditBtn, isActing && styles.btnDisabled]}
+                        onPress={handleSaveEdit}
+                        disabled={isActing}
+                      >
+                        {isActing
+                          ? <ActivityIndicator color="#121212" />
+                          : <Text style={styles.saveEditBtnText}>Save Changes</Text>}
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                  <TouchableOpacity
+                    style={[styles.deleteBtn, isActing && styles.btnDisabled]}
+                    onPress={confirmDeleteSquad}
+                    disabled={isActing}
+                  >
+                    <Text style={styles.deleteBtnText}>Delete Squad</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
             </View>
             <Text style={styles.sectionHeader}>Members</Text>
           </View>
@@ -486,6 +705,38 @@ const styles = StyleSheet.create({
   },
   inviteSendBtnText: { color: '#121212', fontSize: 14, fontWeight: '600' },
   inviteEmptyText: { color: '#8e8e93', fontSize: 14, textAlign: 'center', marginTop: 10 },
+  leaderPanel: { alignSelf: 'stretch', marginTop: 16 },
+  editBtn: {
+    backgroundColor: '#1e1e1e', borderRadius: 10, alignSelf: 'stretch',
+    borderWidth: 1, borderColor: '#D4AF37',
+    paddingVertical: 12, alignItems: 'center',
+  },
+  editBtnText: { color: '#D4AF37', fontSize: 15, fontWeight: '600' },
+  editForm: { marginTop: 12 },
+  editDescriptionInput: { marginTop: 10, minHeight: 60, textAlignVertical: 'top' },
+  privateToggle: {
+    backgroundColor: '#1e1e1e', borderRadius: 10, borderWidth: 1,
+    borderColor: '#2c2c2e', paddingVertical: 11, paddingHorizontal: 14, marginTop: 10,
+  },
+  privateToggleText: { color: '#fff', fontSize: 15 },
+  saveEditBtn: {
+    backgroundColor: '#D4AF37', borderRadius: 10, alignSelf: 'stretch',
+    paddingVertical: 12, alignItems: 'center', marginTop: 12,
+  },
+  saveEditBtnText: { color: '#121212', fontSize: 15, fontWeight: '600' },
+  deleteBtn: {
+    backgroundColor: '#1e1e1e', borderRadius: 10, alignSelf: 'stretch',
+    borderWidth: 1, borderColor: '#e5484d',
+    paddingVertical: 12, alignItems: 'center', marginTop: 12,
+  },
+  deleteBtnText: { color: '#e5484d', fontSize: 15, fontWeight: '600' },
+  memberActions: { marginTop: 10, alignSelf: 'stretch' },
+  memberActionBtn: {
+    borderWidth: 1, borderColor: '#2c2c2e', borderRadius: 8,
+    paddingVertical: 6, alignItems: 'center', marginTop: 6,
+  },
+  memberActionText: { color: '#D4AF37', fontSize: 12, fontWeight: '600' },
+  memberActionDanger: { color: '#e5484d' },
   actionError: { color: '#f28b82', fontSize: 14, marginTop: 12, textAlign: 'center' },
   sectionHeader: { fontSize: 18, fontWeight: 'bold', color: '#fff', marginBottom: 12 },
   memberRow: { justifyContent: 'space-between', marginBottom: 12 },
