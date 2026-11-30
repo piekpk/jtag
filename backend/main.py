@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
 from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Favorite, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, SquadInvite, RigProfile
-from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, SquadUpdate, SquadTransfer, SquadInviteCreate, SquadInviteResponse, RigCreate, RigResponse
+from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, SquadUpdate, SquadTransfer, SquadInviteCreate, SquadInviteResponse, SquadFeedEvent, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
 import profanity
@@ -4652,3 +4652,104 @@ def transfer_leadership(squad_id: int, payload: SquadTransfer,
     mine.role = "member"
     db.commit()
     return _squad_response(db, squad, current_user)
+
+
+# --- Squads: activity feed (S6.1, #52) ---
+
+@app.get("/squads/{squad_id}/feed", response_model=list[SquadFeedEvent])
+def get_squad_feed(squad_id: int, limit: int = 20, offset: int = 0,
+                   db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    """Squad activity feed, newest first. Members only -- including
+    for public squads.
+
+    Events are derived from existing tables only (there is no feed
+    table): member joins from squad_members.joined_at, duck drops
+    from duck_drops.created_by, duck claims from drop_claims, and
+    duck gives from duck_gives, in each case restricted to events by
+    the squad's current members. Rig and mod changes cannot be
+    derived: rig data lives in the User.settings JSON blob, which
+    records no per-change timestamps.
+    """
+    squad = _squad_or_404(db, squad_id)
+    if not _membership(db, squad.id, current_user.id):
+        raise HTTPException(
+            status_code=403,
+            detail="Only squad members can see this squad's feed.")
+    limit = max(1, min(limit, 50))
+    offset = max(0, offset)
+
+    member_rows = db.query(SquadMember).filter(
+        SquadMember.squad_id == squad.id).all()
+    member_ids = [m.user_id for m in member_rows]
+    if not member_ids:
+        return []
+
+    drops = db.query(DuckDrop).filter(
+        DuckDrop.created_by.in_(member_ids)).all()
+    claims = db.query(DropClaim).filter(
+        DropClaim.user_id.in_(member_ids)).all()
+    gives = db.query(DuckGive).filter(
+        DuckGive.giver_id.in_(member_ids)).all()
+
+    # Display names for everyone named in an event (actors plus duck
+    # recipients), and duck type names for the detail strings.
+    user_ids = set(member_ids)
+    user_ids.update(g.recipient_id for g in gives)
+    names = {}
+    if user_ids:
+        for uid, settings in (db.query(User.id, User.settings)
+                              .filter(User.id.in_(user_ids)).all()):
+            names[uid] = _display_name(settings)
+    duck_type_ids = ({d.duck_type_id for d in drops}
+                     | {g.duck_type_id for g in gives})
+    drop_duck = {d.id: d.duck_type_id for d in drops}
+    if claims:
+        claimed_drop_ids = {c.drop_id for c in claims} - set(drop_duck)
+        if claimed_drop_ids:
+            for drop_id, type_id in (db.query(DuckDrop.id,
+                                              DuckDrop.duck_type_id)
+                                     .filter(DuckDrop.id.in_(
+                                         claimed_drop_ids)).all()):
+                drop_duck[drop_id] = type_id
+                duck_type_ids.add(type_id)
+    duck_names = {}
+    if duck_type_ids:
+        for type_id, name in (db.query(DuckType.id, DuckType.name)
+                              .filter(DuckType.id.in_(duck_type_ids)).all()):
+            duck_names[type_id] = name
+
+    def _duck_phrase(type_id):
+        name = duck_names.get(type_id)
+        return f"a {name} duck" if name else "a duck"
+
+    events = []
+    for m in member_rows:
+        actor = names.get(m.user_id, "Fellow Jeeper")
+        events.append(SquadFeedEvent(
+            type="member_joined", user_id=m.user_id,
+            display_name=actor, created_at=m.joined_at,
+            detail=f"{actor} joined the squad"))
+    for d in drops:
+        actor = names.get(d.created_by, "Fellow Jeeper")
+        detail = (f"{actor} dropped a duck: {d.label}" if d.label
+                  else f"{actor} dropped {_duck_phrase(d.duck_type_id)}")
+        events.append(SquadFeedEvent(
+            type="duck_drop_created", user_id=d.created_by,
+            display_name=actor, created_at=d.created_at, detail=detail))
+    for c in claims:
+        actor = names.get(c.user_id, "Fellow Jeeper")
+        events.append(SquadFeedEvent(
+            type="duck_claimed", user_id=c.user_id,
+            display_name=actor, created_at=c.claimed_at,
+            detail=f"{actor} claimed {_duck_phrase(drop_duck.get(c.drop_id))}"))
+    for g in gives:
+        actor = names.get(g.giver_id, "Fellow Jeeper")
+        recipient = names.get(g.recipient_id, "Fellow Jeeper")
+        events.append(SquadFeedEvent(
+            type="duck_given", user_id=g.giver_id,
+            display_name=actor, created_at=g.created_at,
+            detail=f"{actor} gave {_duck_phrase(g.duck_type_id)} to {recipient}"))
+
+    events.sort(key=lambda e: e.created_at or datetime.min, reverse=True)
+    return events[offset:offset + limit]
