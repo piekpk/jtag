@@ -47,6 +47,11 @@ export default function SquadProfileScreen() {
   // Leader controls (S5.2, #51): edit form state. These controls are
   // rendered only when squad.my_role === 'leader' (see below); the
   // backend endpoints from S5.1 (#50) also enforce leader-only.
+  // Squad activity feed (S6.2, #53), from GET /squads/{id}/feed
+  // (S6.1, #52). Members only on the backend, so it is fetched and
+  // rendered only when the caller belongs to the squad.
+  const [feedEvents, setFeedEvents] = useState([]);
+  const [feedLoaded, setFeedLoaded] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
@@ -71,6 +76,23 @@ export default function SquadProfileScreen() {
       const data = await response.json();
       setSquad(data);
       setStatus('ok');
+      // Members also get the activity feed (S6.2, #53). It refetches
+      // here -- inside the same load the pull-to-refresh triggers --
+      // so a refresh always pulls fresh feed data from the endpoint.
+      if (data.my_role) {
+        try {
+          const feedResponse = await fetch(
+            `${API_URL}/squads/${id}/feed?limit=50`, { headers }
+          );
+          if (feedResponse.ok) {
+            setFeedEvents(await feedResponse.json());
+          }
+        } catch (e) {
+          // Feed is best-effort: the profile still renders without it.
+        } finally {
+          setFeedLoaded(true);
+        }
+      }
     } catch (e) {
       setStatus('error');
     }
@@ -472,6 +494,21 @@ export default function SquadProfileScreen() {
     </View>
   );
 
+  const renderFeedEvent = (event, index) => (
+    <View
+      key={`${event.type}-${event.user_id}-${event.created_at || ''}-${index}`}
+      style={styles.feedCard}
+    >
+      <Text style={styles.feedName}>{event.display_name || 'Fellow Jeeper'}</Text>
+      <Text style={styles.feedDetail}>{event.detail}</Text>
+      {event.created_at ? (
+        <Text style={styles.feedTime}>
+          {new Date(event.created_at).toLocaleString()}
+        </Text>
+      ) : null}
+    </View>
+  );
+
   return (
     <SafeAreaView style={styles.container}>
       <FlatList
@@ -640,6 +677,22 @@ export default function SquadProfileScreen() {
         ListEmptyComponent={
           <Text style={styles.emptyText}>No members to show.</Text>
         }
+        ListFooterComponent={
+          squad.my_role ? (
+            <View style={styles.feedSection}>
+              <Text style={styles.sectionHeader}>Squad Activity</Text>
+              {!feedLoaded ? (
+                <ActivityIndicator color="#d4af37" />
+              ) : feedEvents.length === 0 ? (
+                <Text style={styles.emptyText}>
+                  {'No squad activity yet — be the first to post'}
+                </Text>
+              ) : (
+                feedEvents.map((event, index) => renderFeedEvent(event, index))
+              )}
+            </View>
+          ) : null
+        }
       />
     </SafeAreaView>
   );
@@ -730,6 +783,14 @@ const styles = StyleSheet.create({
     paddingVertical: 12, alignItems: 'center', marginTop: 12,
   },
   deleteBtnText: { color: '#e5484d', fontSize: 15, fontWeight: '600' },
+  feedSection: { marginTop: 24 },
+  feedCard: {
+    backgroundColor: '#1e1e1e', borderRadius: 12,
+    padding: 14, marginBottom: 10,
+  },
+  feedName: { fontSize: 15, fontWeight: '700', color: '#fff' },
+  feedDetail: { fontSize: 14, color: '#ddd', marginTop: 4 },
+  feedTime: { fontSize: 12, color: '#8e8e93', marginTop: 6 },
   memberActions: { marginTop: 10, alignSelf: 'stretch' },
   memberActionBtn: {
     borderWidth: 1, borderColor: '#2c2c2e', borderRadius: 8,
