@@ -21,8 +21,8 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
-from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
-from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, RigCreate, RigResponse
+from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, SquadInvite, RigProfile
+from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, SquadInviteCreate, SquadInviteResponse, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
 import profanity
@@ -4091,3 +4091,124 @@ def delete_squad(squad_id: int, db: Session = Depends(get_db),
     db.delete(squad)
     db.commit()
     return {"message": "Squad deleted."}
+# --- Squads: invites (S3.1, #46) ---
+
+def _display_name(settings) -> str:
+    """The public display name for a user: settings["ownerName"] with
+    the shared "Fellow Jeeper" fallback (same pattern as the squad
+    member list in GET /squads/{id}). Never the email."""
+    return (settings.get("ownerName")
+            if isinstance(settings, dict) else None) or "Fellow Jeeper"
+
+
+def _invite_response(db: Session, invite: SquadInvite) -> SquadInviteResponse:
+    squad = db.query(Squad).filter(Squad.id == invite.squad_id).first()
+    inviter = db.query(User).filter(User.id == invite.invited_by).first()
+    return SquadInviteResponse(
+        id=invite.id, squad_id=invite.squad_id,
+        squad_name=squad.name if squad else None,
+        invited_user_id=invite.invited_user_id,
+        invited_by=invite.invited_by,
+        inviter_display_name=_display_name(inviter.settings)
+        if inviter else None,
+        status=invite.status, created_at=invite.created_at,
+    )
+
+
+def _invite_or_404(db: Session, invite_id: int) -> SquadInvite:
+    invite = db.query(SquadInvite).filter(SquadInvite.id == invite_id).first()
+    if not invite:
+        raise HTTPException(status_code=404, detail="Invite not found.")
+    return invite
+
+
+@app.post("/squads/{squad_id}/invites", response_model=SquadInviteResponse)
+def create_invite(squad_id: int, payload: SquadInviteCreate,
+                  db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    """Invite a user to a squad. Any squad member may invite."""
+    squad = _squad_or_404(db, squad_id)
+    if not _membership(db, squad.id, current_user.id):
+        raise HTTPException(status_code=403,
+                            detail="Only squad members can invite.")
+    target = db.query(User).filter(User.id == payload.user_id).first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if _membership(db, squad.id, target.id):
+        raise HTTPException(
+            status_code=400,
+            detail="That user is already a member of this squad.")
+    pending = db.query(SquadInvite).filter(
+        SquadInvite.squad_id == squad.id,
+        SquadInvite.invited_user_id == target.id,
+        SquadInvite.status == "pending").first()
+    if pending:
+        raise HTTPException(
+            status_code=400,
+            detail="That user already has a pending invite to this squad.")
+    invite = SquadInvite(squad_id=squad.id, invited_user_id=target.id,
+                         invited_by=current_user.id, status="pending")
+    db.add(invite)
+    db.commit()
+    db.refresh(invite)
+    return _invite_response(db, invite)
+
+
+@app.get("/invites", response_model=list[SquadInviteResponse])
+def list_my_invites(db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user)):
+    """The caller's pending squad invites, newest first, with the
+    squad name and the inviter's display name (S3.2, #47)."""
+    invites = (db.query(SquadInvite)
+               .filter(SquadInvite.invited_user_id == current_user.id,
+                       SquadInvite.status == "pending")
+               .order_by(SquadInvite.created_at.desc(),
+                         SquadInvite.id.desc())
+               .all())
+    return [_invite_response(db, invite) for invite in invites]
+
+
+@app.post("/invites/{invite_id}/accept", response_model=SquadInviteResponse)
+def accept_invite(invite_id: int, db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    """Accept a squad invite: the invited user joins as a member."""
+    invite = _invite_or_404(db, invite_id)
+    if invite.invited_user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the invited user can respond to this invite.")
+    if invite.status != "pending":
+        raise HTTPException(status_code=400,
+                            detail="This invite has already been answered.")
+    squad = _squad_or_404(db, invite.squad_id)
+    if not _membership(db, squad.id, current_user.id):
+        db.add(SquadMember(squad_id=squad.id, user_id=current_user.id,
+                           role="member"))
+    invite.status = "accepted"
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="You are already a member of this squad.")
+    db.refresh(invite)
+    return _invite_response(db, invite)
+
+
+@app.post("/invites/{invite_id}/decline", response_model=SquadInviteResponse)
+def decline_invite(invite_id: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    """Decline a squad invite."""
+    invite = _invite_or_404(db, invite_id)
+    if invite.invited_user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the invited user can respond to this invite.")
+    if invite.status != "pending":
+        raise HTTPException(status_code=400,
+                            detail="This invite has already been answered.")
+    invite.status = "declined"
+    db.commit()
+    db.refresh(invite)
+    return _invite_response(db, invite)
