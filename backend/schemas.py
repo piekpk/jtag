@@ -89,6 +89,18 @@ class SquadTransfer(BaseModel):
     user_id: int
 
 
+class SquadFeedEvent(BaseModel):
+    """One entry in a squad's activity feed (S6.1, #52). Events are
+    derived from existing tables; like the other squad payloads, this
+    carries a display name and never an email."""
+
+    type: str  # member_joined | duck_drop_created | duck_claimed | duck_given
+    user_id: int
+    display_name: Optional[str] = None
+    created_at: Optional[datetime] = None
+    detail: str
+
+
 class SquadInviteCreate(BaseModel):
     user_id: int
 
