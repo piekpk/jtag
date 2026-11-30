@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
 from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, SquadInvite, RigProfile
-from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, SquadInviteCreate, SquadInviteResponse, RigCreate, RigResponse
+from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, SquadUpdate, SquadTransfer, SquadInviteCreate, SquadInviteResponse, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
 import profanity
@@ -4212,3 +4212,104 @@ def decline_invite(invite_id: int, db: Session = Depends(get_db),
     db.commit()
     db.refresh(invite)
     return _invite_response(db, invite)
+
+
+# --- Squads: role enforcement (S5.1, #50) ---
+
+def _leader_membership(db: Session, squad_id: int, user_id: int):
+    """The caller's membership if they lead the squad; 403 otherwise.
+    Every leader-only endpoint in this section goes through here so a
+    non-leader attempt always answers 403."""
+    mine = _membership(db, squad_id, user_id)
+    if not mine or mine.role != "leader":
+        raise HTTPException(status_code=403,
+                            detail="Only the squad leader can do that.")
+    return mine
+
+
+@app.patch("/squads/{squad_id}", response_model=SquadResponse)
+def update_squad(squad_id: int, payload: SquadUpdate,
+                 db: Session = Depends(get_db),
+                 current_user: User = Depends(get_current_user)):
+    """Edit a squad's name, description, avatar, or privacy. Leader only."""
+    squad = _squad_or_404(db, squad_id)
+    _leader_membership(db, squad.id, current_user.id)
+    if payload.name is not None:
+        name = payload.name.strip()
+        if not name:
+            raise HTTPException(status_code=400,
+                                detail="Squad name is required.")
+        if len(name) > 80:
+            raise HTTPException(
+                status_code=400,
+                detail="Squad name is too long (max 80 characters).")
+        taken = db.query(Squad).filter(
+            Squad.name == name, Squad.id != squad.id).first()
+        if taken:
+            raise HTTPException(status_code=400,
+                                detail="That squad name is taken.")
+        _require_clean(name)
+        squad.name = name
+    if payload.description is not None:
+        description = payload.description.strip() or None
+        if description and len(description) > 500:
+            raise HTTPException(
+                status_code=400,
+                detail="Description is too long (max 500 characters).")
+        _require_clean(description or "")
+        squad.description = description
+    if payload.avatar_url is not None:
+        squad.avatar_url = payload.avatar_url.strip() or None
+    if payload.is_private is not None:
+        squad.is_private = bool(payload.is_private)
+    db.commit()
+    db.refresh(squad)
+    return _squad_response(db, squad, current_user)
+
+
+@app.delete("/squads/{squad_id}/members/{user_id}",
+            response_model=SquadResponse)
+def remove_member(squad_id: int, user_id: int,
+                  db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    """Remove a member from the squad. Leader only. The leader cannot
+    remove themselves this way -- they must transfer leadership first,
+    mirroring the leave guard in DELETE /squads/{id}/leave."""
+    squad = _squad_or_404(db, squad_id)
+    _leader_membership(db, squad.id, current_user.id)
+    if user_id == current_user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="The squad leader cannot remove themselves. "
+                   "Transfer leadership to another member first.")
+    target = _membership(db, squad.id, user_id)
+    if not target:
+        raise HTTPException(status_code=404,
+                            detail="That user is not a member of this squad.")
+    db.delete(target)
+    db.commit()
+    return _squad_response(db, squad, current_user)
+
+
+@app.post("/squads/{squad_id}/transfer", response_model=SquadResponse)
+def transfer_leadership(squad_id: int, payload: SquadTransfer,
+                        db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    """Transfer leadership to another member. Leader only. The target
+    becomes leader and the caller becomes a regular member."""
+    squad = _squad_or_404(db, squad_id)
+    mine = _leader_membership(db, squad.id, current_user.id)
+    if payload.user_id == current_user.id:
+        raise HTTPException(status_code=400,
+                            detail="You are already the squad leader.")
+    target_user = db.query(User).filter(User.id == payload.user_id).first()
+    if target_user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    target = _membership(db, squad.id, target_user.id)
+    if not target:
+        raise HTTPException(status_code=400,
+                            detail="That user is not a member of this squad.")
+    target.role = "leader"
+    mine.role = "member"
+    db.commit()
+    return _squad_response(db, squad, current_user)
