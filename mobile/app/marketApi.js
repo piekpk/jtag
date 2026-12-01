@@ -98,14 +98,12 @@ export async function updateListing(id, { photoUris, title, price, description, 
     const type = match ? `image/${match[1].toLowerCase()}` : 'image/jpeg';
     // @ts-ignore - React Native FormData expects this specific structure
     formData.append('photos', { uri, name: filename, type });
-});
-  }
+  });
   formData.append('title', title);
   formData.append('price', String(price || 0));
   formData.append('description', description);
   formData.append('contact_info', contactInfo);
   formData.append('category', category && category !== 'All' ? category : 'Other');
-
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
@@ -128,7 +126,7 @@ export async function updateListing(id, { photoUris, title, price, description, 
   } finally {
     clearTimeout(timer);
   }
-
+}
 
 export const deleteListing = (id) =>
   reqJson(`/marketplace/${id}`, { method: 'DELETE' });
