@@ -370,7 +370,24 @@ export default function MarketScreen() {
       </ScrollView>
       )}
 
-      {loading ? (
+      {view === 'mine' ? (
+        myLoading ? (
+          <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
+        ) : myListings.length === 0 ? (
+          <View style={styles.center}>
+            <Text style={styles.empty}>No listings</Text>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
+              <Text style={styles.retryText}>Create listing</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
+            refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
+              tintColor="#d4af37" colors={['#d4af37']} />}>
+            {myListings.map(renderMyCard)}
+          </ScrollView>
+        )
+      ) : loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
       ) : loadError ? (
         <View style={styles.center}>
@@ -554,6 +571,18 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  viewRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 10, backgroundColor: '#1a1a1a' },
+  viewBtn: { flex: 1, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: '#3a3a3c', alignItems: 'center', backgroundColor: '#242426' },
+  viewBtnOn: { backgroundColor: '#d4af37', borderColor: '#d4af37' },
+  viewBtnText: { color: '#e8e8e8', fontWeight: '700', fontSize: 13.5 },
+  viewBtnTextOn: { color: '#121212' },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 5 },
+  statusChip: { borderRadius: 9, paddingHorizontal: 8, paddingVertical: 2.5 },
+  statusActive: { backgroundColor: '#1f3a24' },
+  statusSold: { backgroundColor: '#4a3a10' },
+  statusExpired: { backgroundColor: '#4a2323' },
+  statusText: { color: '#ffffff', fontSize: 11, fontWeight: '800' },
+  myMeta: { color: '#8e8e93', fontSize: 12 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
