@@ -154,6 +154,7 @@ class MarketListing(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, index=True, nullable=False)
     photo_url = Column(String, nullable=False)
+    photo_urls = Column(JSON, nullable=True)  # all photos in order; photo_url is the first (cover)
     title = Column(String(120), nullable=False)
     price = Column(Float, nullable=False, default=0.0)
     description = Column(Text, nullable=False)
