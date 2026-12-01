@@ -9,7 +9,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, deleteListing, markListingSold, getListing,
-  photoUrl, MARKET_CATEGORIES,
+  listMyListings, photoUrl, MARKET_CATEGORIES,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
