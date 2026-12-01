@@ -2566,10 +2566,10 @@ def delete_listing(listing_id: int, db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     l = _listing_or_403(db, listing_id, current_user)
     for url in _photo_urls(l):
-    try:
-        os.remove(os.path.join(UPLOAD_DIR, "marketplace", os.path.basename(url)))
-    except OSError:
-        pass
+        try:
+            os.remove(os.path.join(UPLOAD_DIR, "marketplace", os.path.basename(url)))
+        except OSError:
+            pass
     db.delete(l)
     db.commit()
     return {"deleted": True}
