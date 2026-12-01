@@ -77,6 +77,9 @@ export default function MarketScreen() {
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const [view, setView] = useState('feed');
+  const [myListings, setMyListings] = useState([]);
+  const [myLoading, setMyLoading] = useState(false);
   const [headerIdx, setHeaderIdx] = useState(0);
   const headerFade = useRef(new Animated.Value(1)).current;
 
@@ -145,6 +148,26 @@ export default function MarketScreen() {
   }, [debouncedQ, category]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
+
+  const loadMine = useCallback(async () => {
+    if (!myUserId) return;
+    setMyLoading(true);
+    try {
+      const data = await listMyListings(myUserId);
+      setMyListings(data.listings || []);
+    } catch (e) {
+      showAlert('Could not load your listings', e.message || 'Please try again.');
+    } finally {
+      setMyLoading(false);
+    }
+  }, [myUserId]);
+  
+  useEffect(() => { if (view === 'mine') loadMine(); }, [view, loadMine]);
+  
+  const openMyListings = () => {
+    if (!myUserId) { router.replace('/'); return; }
+    setView('mine');
+  };
 
   const onRefresh = () => { setRefreshing(true); load(); };
 
