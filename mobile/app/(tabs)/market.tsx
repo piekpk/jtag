@@ -279,6 +279,38 @@ export default function MarketScreen() {
     );
   };
 
+  const renderMyCard = (l) => {
+    const status = listingStatus(l);
+    const chipStyle = status === 'Sold' ? styles.statusSold
+      : status === 'Expired' ? styles.statusExpired : styles.statusActive;
+    return (
+      <TouchableOpacity key={l.id} style={styles.card}
+        onPress={() => setSelected(l)} activeOpacity={0.85}>
+        {photoUrl(l.photo_url) ? (
+          <Image source={{ uri: photoUrl(l.photo_url) }} style={styles.photo} resizeMode="cover" />
+        ) : (
+          <View style={[styles.photo, styles.photoFallback]}><Text style={styles.photoEmoji}>🏷️</Text></View>
+        )}
+        {l.is_sold && (
+          <View style={styles.soldBanner}><Text style={styles.soldText}>SOLD</Text></View>
+        )}
+        <View style={styles.cbody}>
+          <View style={styles.row1}>
+            <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
+            <Text style={styles.price}>{formatPrice(l.price)}</Text>
+          </View>
+          <View style={styles.statusRow}>
+            <View style={[styles.statusChip, chipStyle]}>
+              <Text style={styles.statusText}>{status}</Text>
+            </View>
+            <Text style={styles.myMeta}>{ageLabel(l)}</Text>
+          </View>
+          <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+
   const isMineSelected = selected && myUserId && String(selected.user_id) === String(myUserId);
 
   return (
@@ -314,6 +346,19 @@ export default function MarketScreen() {
           returnKeyType="search"
         />
       </View>
+
+      <View style={styles.viewRow}>
+        <TouchableOpacity style={[styles.viewBtn, view === 'feed' && styles.viewBtnOn]}
+          onPress={() => setView('feed')} activeOpacity={0.85}>
+          <Text style={[styles.viewBtnText, view === 'feed' && styles.viewBtnTextOn]}>All Listings</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.viewBtn, view === 'mine' && styles.viewBtnOn]}
+          onPress={openMyListings} activeOpacity={0.85}>
+          <Text style={[styles.viewBtnText, view === 'mine' && styles.viewBtnTextOn]}>My Listings</Text>
+        </TouchableOpacity>
+      </View>
+
+      {view === 'feed' && (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}
         contentContainerStyle={styles.chips}>
         {MARKET_CATEGORIES.map((c) => (
@@ -323,6 +368,7 @@ export default function MarketScreen() {
           </TouchableOpacity>
         ))}
       </ScrollView>
+      )}
 
       {loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
