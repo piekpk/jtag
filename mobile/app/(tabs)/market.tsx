@@ -35,6 +35,34 @@ function formatPrice(p) {
   return `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
+const LISTING_EXPIRY_DAYS = 30;
+
+function parseUtc(iso) {
+  if (!iso) return null;
+  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso);
+  const d = new Date(hasTz ? iso : iso + 'Z');
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function listingAgeDays(l) {
+  const d = parseUtc(l && l.created_at);
+  if (!d) return 0;
+  return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
+}
+
+function listingStatus(l) {
+  if (l.is_sold) return 'Sold';
+  if (listingAgeDays(l) >= LISTING_EXPIRY_DAYS) return 'Expired';
+  return 'Active';
+}
+
+function ageLabel(l) {
+  const days = listingAgeDays(l);
+  if (days <= 0) return 'Listed today';
+  if (days === 1) return '1 day old';
+  return `${days} days old`;
+}
+
 export default function MarketScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
