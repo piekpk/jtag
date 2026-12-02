@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Keyboard,
   StyleSheet,
   Text,
   View,
@@ -35,10 +36,7 @@ export default function ForgotPasswordScreen() {
   const [isResetting, setIsResetting] = useState(false);
 
   // Leave the password step for the code step. The typed passwords are
-  // cleared first: a password field that remounts with a value already
-  // set can show it in plain text on Android instead of masked, so a
-  // typed password is never carried back to the code step and forward
-  // again.
+  // cleared first so the fields always mount empty and masked.
   const goToCodeStep = () => {
     setNewPassword('');
     setConfirmPassword('');
@@ -95,6 +93,18 @@ export default function ForgotPasswordScreen() {
       });
       const data = await response.json();
       if (response.ok) {
+        // Dismiss the keyboard BEFORE showing the password step. The
+        // code field's keyboard is open when the code is verified, and
+        // on Android the password fields must mount unfocused: if the
+        // first password field gains focus while the keyboard is
+        // already up, the input method connects before the native
+        // EditText has the password input type applied, so it opens
+        // in plain-text mode (with suggestions) and the typed text
+        // stays unmasked — while a field tapped later masks normally.
+        // Dismissing first guarantees the keyboard is created fresh
+        // when the user taps a password field, after secureTextEntry
+        // is already applied to the native view.
+        Keyboard.dismiss();
         setStep('password');
       } else {
         showAlert('Invalid Code', data.detail || 'That code did not work. Please try again.');
@@ -243,6 +253,14 @@ export default function ForgotPasswordScreen() {
             <View style={styles.form}>
               <Text style={styles.label}>New Password</Text>
               <TextInput
+                // Stable key: the password fields must be fresh native
+                // views, never a recycled copy of the code step's
+                // number-pad field. A recycled native EditText can keep
+                // its old (plain-text) input type when the field gains
+                // focus, so the typed password shows unmasked. With a
+                // keyed fresh mount, secureTextEntry is applied to the
+                // native view before any text exists or focus arrives.
+                key="reset-new-password"
                 style={styles.input}
                 placeholder="Enter your new password"
                 placeholderTextColor="#8e8e93"
@@ -256,6 +274,7 @@ export default function ForgotPasswordScreen() {
 
               <Text style={styles.label}>Confirm New Password</Text>
               <TextInput
+                key="reset-confirm-password"
                 style={styles.input}
                 placeholder="Re-enter your new password"
                 placeholderTextColor="#8e8e93"
