@@ -588,13 +588,19 @@ def _issue_verification_pin(db: Session, user: User, purpose: str) -> str:
 
 # --- Login CAPTCHA (issue #101) ---
 # After CAPTCHA_FAILED_ATTEMPT_THRESHOLD failed password logins for an
-# account (email) or a client IP, /login requires a valid hCaptcha token,
-# verified server-side against hCaptcha's siteverify API. A successful
+# account (email) or a client IP inside the recent window
+# (CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES), /login requires a valid
+# hCaptcha token, verified server-side against hCaptcha's siteverify
+# API. Failures older than the window no longer count. A successful
 # login clears the failed-attempt counter for that email and IP.
 # All settings come from env vars; see backend/.env.example.
 HCAPTCHA_SITE_KEY = os.environ.get("HCAPTCHA_SITE_KEY", "").strip()
 HCAPTCHA_SECRET_KEY = os.environ.get("HCAPTCHA_SECRET_KEY", "").strip()
 CAPTCHA_FAILED_ATTEMPT_THRESHOLD = 5
+# Failed logins only gate the login while they are recent: a single wrong
+# password hours after earlier failures must not trigger the CAPTCHA.
+# The window matches the verification-PIN lifetime (15 minutes).
+CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES = VERIFICATION_PIN_TTL_MINUTES
 HCAPTCHA_VERIFY_URL = "https://hcaptcha.com/siteverify"
 
 
@@ -616,15 +622,20 @@ def _client_ip(request: Optional[Request]) -> str:
 
 
 def _failed_login_count(db: Session, email: str, ip_address: str) -> int:
-    """Failed password logins for this account or this IP since the last
-    successful login. Either side tripping the threshold gates the login."""
+    """Failed password logins for this account or this IP inside the
+    recent window, since the last successful login. Either side tripping
+    the threshold gates the login. Failures older than
+    CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES no longer count, so one wrong
+    password long after earlier failures does not trigger the CAPTCHA."""
+    since = datetime.utcnow() - timedelta(minutes=CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES)
     return (
         db.query(FailedLoginAttempt)
         .filter(
             or_(
                 FailedLoginAttempt.email == email,
                 FailedLoginAttempt.ip_address == ip_address,
-            )
+            ),
+            FailedLoginAttempt.attempted_at >= since,
         )
         .count()
     )
@@ -710,9 +721,11 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
     """Password login, gated by hCaptcha after repeated failures (issue #101).
 
     After CAPTCHA_FAILED_ATTEMPT_THRESHOLD failed logins for this account
-    or this client IP, the login is rejected with captcha_required until a
-    valid hCaptcha token is supplied (verified server-side). A successful
-    login clears the failed-attempt counter for the account and the IP.
+    or this client IP inside the recent window
+    (CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES), the login is rejected with
+    captcha_required until a valid hCaptcha token is supplied (verified
+    server-side). A successful login clears the failed-attempt counter
+    for the account and the IP.
     """
     normalized_email = (body.email or "").strip().lower()
     ip_address = _client_ip(request)
