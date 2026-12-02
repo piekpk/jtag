@@ -18,7 +18,7 @@ import * as Facebook from 'expo-auth-session/providers/facebook';
 import { useAuthRequest, exchangeCodeAsync } from 'expo-auth-session';
 import { showAlert } from './themedAlert.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import ConfirmHcaptcha from '@hcaptcha/react-native-hcaptcha';
+import { Hcaptcha } from '@hcaptcha/react-native-hcaptcha';
 import { API_URL } from './config.js';
 import { saveSession } from './auth.js';
 import {
@@ -163,13 +163,6 @@ export default function LoginScreen() {
     finishXLogin();
   }, [xResponse]);
 
-  // Show the hCaptcha challenge as soon as its site key arrives.
-  useEffect(() => {
-    if (captchaSiteKey) {
-      captchaRef.current?.show();
-    }
-  }, [captchaSiteKey]);
-
   // One login attempt. captchaToken is only sent after the user passes
   // the hCaptcha challenge (the backend asks for it with captcha_required
   // after 5 failed logins for the account or this device's IP).
@@ -190,20 +183,7 @@ export default function LoginScreen() {
         }),
       });
 
-      // TEMP DIAGNOSTIC (remove after the connection issue is fixed):
-      // read the body as text first so a non-JSON reply (e.g. an ngrok
-      // error page) can be shown instead of the generic popup.
-      const rawText = await response.text();
-      let data;
-      try {
-        data = JSON.parse(rawText);
-      } catch (jsonError) {
-        showAlert(
-          'DEBUG: bad response',
-          `URL: ${API_URL}/login\nStatus: ${response.status}\nBody starts: ${rawText.slice(0, 200)}`
-        );
-        return;
-      }
+      const data = await response.json();
 
       if (response.ok) {
         await saveSession(data.id, data.access_token);
@@ -238,16 +218,7 @@ export default function LoginScreen() {
       showAlert('Login Failed', (typeof detail === 'string' && detail) || detail?.message || 'Invalid email or password.');
     } catch (error) {
       console.error('Network error:', error);
-      // TEMP DIAGNOSTIC (remove after the connection issue is fixed):
-      // check whether the app can reach ANY site at all.
-      let netCheck = 'not tested';
-      try {
-        const t = await fetch('https://example.com');
-        netCheck = `example.com: HTTP ${t.status}`;
-      } catch (e2) {
-        netCheck = `example.com: FAILED (${e2?.message || String(e2)})`;
-      }
-      showAlert('DEBUG: connection', `URL: ${API_URL}/login\nError: ${error?.message || String(error)}\nNet check: ${netCheck}`);
+      showAlert('Connection Error', 'Failed to connect to the server. Please check your network and try again.');
     }
   };
 
@@ -265,11 +236,13 @@ export default function LoginScreen() {
     }
   };
 
-  // hCaptcha widget result. The token (a long string, success === true)
-  // is sent straight back to the backend as the login's captcha_token.
-  // 'open' just means the challenge appeared; 'challenge-closed'/'cancel'
-  // means the user dismissed it; 'expired' means the token went stale
-  // before it was used; anything else is an error from the widget.
+  // hCaptcha widget result. The inline checkbox only produces a token
+  // after the user taps the "I am not a robot" box themselves; the token
+  // (a long string, success === true) is sent straight back to the
+  // backend as the login's captcha_token. 'open' just means the challenge
+  // appeared; 'challenge-closed'/'cancel' means the user dismissed it;
+  // 'expired' means the token went stale before it was used; anything
+  // else is an error from the widget.
   const handleCaptchaMessage = (event) => {
     const data = event?.nativeEvent?.data;
     if (!data) {
@@ -278,7 +251,6 @@ export default function LoginScreen() {
     if (event.success && data !== 'open') {
       const token = data;
       event.markUsed?.();
-      captchaRef.current?.hide();
       setCaptchaSiteKey(null);
       setCaptchaPending(false);
       setIsSubmitting(true);
@@ -289,19 +261,25 @@ export default function LoginScreen() {
       return;
     }
     if (data === 'challenge-closed' || data === 'cancel') {
-      captchaRef.current?.hide();
       setCaptchaSiteKey(null);
       setCaptchaPending(false);
       return;
     }
     if (data === 'expired') {
-      setCaptchaPending(false);
+      // Token went stale before it was used; reset the checkbox so the
+      // user can tap it again.
+      captchaRef.current?.reset();
       return;
     }
-    captchaRef.current?.hide();
     setCaptchaSiteKey(null);
     setCaptchaPending(false);
     showAlert('CAPTCHA Failed', 'Could not verify you are human. Please try again.');
+  };
+
+  // User tapped Cancel on the CAPTCHA overlay.
+  const handleCaptchaCancel = () => {
+    setCaptchaSiteKey(null);
+    setCaptchaPending(false);
   };
 
   const handleGooglePress = async () => {
@@ -559,14 +537,24 @@ export default function LoginScreen() {
         </View>
 
         {captchaSiteKey && (
-          <ConfirmHcaptcha
-            ref={captchaRef}
-            siteKey={captchaSiteKey}
-            baseUrl="https://hcaptcha.com"
-            size="normal"
-            languageCode="en"
-            onMessage={handleCaptchaMessage}
-          />
+          <View style={styles.captchaOverlay}>
+            <View style={styles.captchaBox}>
+              <Text style={styles.captchaTitle}>Verify you're human</Text>
+              <Text style={styles.captchaSubtitle}>Tap the checkbox below to continue signing in.</Text>
+              <Hcaptcha
+                ref={captchaRef}
+                siteKey={captchaSiteKey}
+                url="https://hcaptcha.com"
+                size="normal"
+                languageCode="en"
+                prewarm
+                onMessage={handleCaptchaMessage}
+              />
+              <TouchableOpacity onPress={handleCaptchaCancel}>
+                <Text style={styles.captchaCancel}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
         )}
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -655,6 +643,40 @@ const styles = StyleSheet.create({
     fontSize: 13,
     textAlign: 'center',
     marginTop: 12,
+  },
+  captchaOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  captchaBox: {
+    backgroundColor: '#1e1e1e',
+    borderRadius: 12,
+    padding: 20,
+    alignItems: 'center',
+    width: '88%',
+    maxWidth: 360,
+  },
+  captchaTitle: {
+    color: '#ffffff',
+    fontSize: 18,
+    fontWeight: '700',
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  captchaSubtitle: {
+    color: '#a0a0a0',
+    fontSize: 13,
+    marginBottom: 16,
+    textAlign: 'center',
+  },
+  captchaCancel: {
+    color: '#d4af37',
+    fontSize: 14,
+    fontWeight: '600',
+    marginTop: 16,
   },
   forgotRow: {
     alignItems: 'center',

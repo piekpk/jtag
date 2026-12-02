@@ -50,20 +50,7 @@ export default function SignupScreen() {
         }),
       });
 
-      // TEMP DIAGNOSTIC (remove after the connection issue is fixed):
-      // read the body as text first so a non-JSON reply (e.g. an ngrok
-      // error page) can be shown instead of the generic popup.
-      const rawText = await response.text();
-      let data;
-      try {
-        data = JSON.parse(rawText);
-      } catch (jsonError) {
-        showAlert(
-          'DEBUG: bad response',
-          `URL: ${API_URL}/signup\nStatus: ${response.status}\nBody starts: ${rawText.slice(0, 200)}`
-        );
-        return;
-      }
+      const data = await response.json();
 
       if (response.ok) {
         console.log("User successfully created! ID:", data.id);
@@ -80,16 +67,7 @@ export default function SignupScreen() {
       }
     } catch (error) {
       console.error("Network error:", error);
-      // TEMP DIAGNOSTIC (remove after the connection issue is fixed):
-      // check whether the app can reach ANY site at all.
-      let netCheck = 'not tested';
-      try {
-        const t = await fetch('https://example.com');
-        netCheck = `example.com: HTTP ${t.status}`;
-      } catch (e2) {
-        netCheck = `example.com: FAILED (${e2?.message || String(e2)})`;
-      }
-      showAlert("DEBUG: connection", `URL: ${API_URL}/signup\nError: ${error?.message || String(error)}\nNet check: ${netCheck}`);
+      showAlert("Connection Error", "Failed to connect to the server. Please check your network and try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -122,7 +100,7 @@ export default function SignupScreen() {
             <Text style={styles.label}>Password</Text>
             <TextInput
               style={styles.input}
-              placeholder="••••••••"
+              placeholder="Enter your password"
               placeholderTextColor="#8e8e93"
               value={password}
               onChangeText={setPassword}
@@ -132,7 +110,7 @@ export default function SignupScreen() {
             <Text style={styles.label}>Confirm Password</Text>
             <TextInput
               style={styles.input}
-              placeholder="••••••••"
+              placeholder="Re-enter your password"
               placeholderTextColor="#8e8e93"
               value={confirmPassword}
               onChangeText={setConfirmPassword}
