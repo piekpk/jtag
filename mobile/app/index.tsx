@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   StyleSheet,
   Text,
@@ -63,6 +63,101 @@ const patchPostMessageJsCode = `(${String(function () {
   window.ReactNativeWebView.postMessage = patchedPostMessage;
 })})();`;
 
+// hCaptcha checkbox page, rendered directly in a WebView.
+//
+// Fresh re-add (Dec 2): the previous custom WebView showed a blank box
+// and never reported back. This page mirrors the HTML
+// @hcaptcha/react-native-hcaptcha builds — the path that rendered the
+// widget on this device: same loader, same api.js
+// (https://hcaptcha.com/1/api.js), same host
+// (<sitekey>.react-native.hcaptcha.com), same render call — but it
+// only ever renders: nothing calls hcaptcha.execute(), so the
+// challenge can never start (or solve) itself, and the checkbox waits
+// for the user to tap it.
+//
+// Differences from the previous hand-rolled page that stayed blank:
+// no <style> flexbox layout and no loading <div> inside the page
+// (the library's page is bare — just the container div; the loading
+// line is native, above the WebView), and the page reports each stage
+// back ('page-loaded', 'rendered', 'render-empty', 'error') so a
+// failure is visible instead of a silent blank box.
+//
+// Why not the @hcaptcha/react-native-hcaptcha <Hcaptcha> component?
+// Its source — 4.1.0, the version installed here, and 5.0.0 — always
+// calls hcaptcha.execute() as soon as the widget loads; with prewarm
+// it renders the checkbox but silently drops the token when the user
+// taps it (its executeRequested flag is only set by execute(), which
+// the app never calls for a checkbox). No prop makes it a plain
+// tap-the-checkbox widget, so it cannot do what this login screen
+// needs.
+const buildCaptchaHtml = (siteKey) => `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="X-UA-Compatible" content="ie=edge">
+<script>
+${hCaptchaLoaderInlineScript}
+</script>
+<script>
+  // Render-only. Nothing here calls hcaptcha.execute().
+  try { window.ReactNativeWebView.postMessage('page-loaded'); } catch (e) {}
+  var hcaptchaWidgetId = null;
+  var onCaptchaLoad = function() {
+    try {
+      hcaptchaWidgetId = hcaptcha.render('hcaptcha-container', {
+        sitekey: ${JSON.stringify(siteKey)},
+        size: 'normal',
+        theme: 'light',
+        callback: function(token) { window.ReactNativeWebView.postMessage(token); },
+        'expired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
+        'chalexpired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
+        'error-callback': function() { window.ReactNativeWebView.postMessage('error'); },
+        'open-callback': function() { window.ReactNativeWebView.postMessage('open'); },
+        'close-callback': function() { window.ReactNativeWebView.postMessage('challenge-closed'); }
+      });
+      // render() can return before the iframe is inserted. Poll briefly
+      // for it; report 'rendered' when it appears, 'render-empty' if
+      // it never does, instead of a blank box.
+      var attempts = 0;
+      var renderCheck = setInterval(function() {
+        var container = document.getElementById('hcaptcha-container');
+        if (container && container.querySelector('iframe')) {
+          clearInterval(renderCheck);
+          window.ReactNativeWebView.postMessage('rendered');
+        } else if (++attempts >= 20) {
+          clearInterval(renderCheck);
+          window.ReactNativeWebView.postMessage('render-empty');
+        }
+      }, 200);
+    } catch (e) {
+      window.ReactNativeWebView.postMessage('error');
+    }
+  };
+  // If the API script itself never loads, fail loudly after 15s.
+  setTimeout(function() {
+    if (!window.hcaptcha) {
+      window.ReactNativeWebView.postMessage('error');
+    }
+  }, 15000);
+  if (typeof window.hCaptchaLoader === 'function') {
+    window.hCaptchaLoader({
+      scriptSource: 'https://hcaptcha.com/1/api.js',
+      render: 'explicit',
+      host: ${JSON.stringify(siteKey + '.react-native.hcaptcha.com')}
+    }).then(onCaptchaLoad).catch(function() {
+      window.ReactNativeWebView.postMessage('error');
+    });
+  } else {
+    window.ReactNativeWebView.postMessage('error');
+  }
+</script>
+</head>
+<body>
+<div id="hcaptcha-container"></div>
+</body>
+</html>`;
+
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -80,6 +175,42 @@ export default function LoginScreen() {
   // Bumps to remount the CAPTCHA WebView with a fresh checkbox (used
   // when a token expires before it is used).
   const [captchaKey, setCaptchaKey] = useState(0);
+  // True while the checkbox is still loading (the native "Loading
+  // CAPTCHA…" line shows over the WebView until the page reports
+  // 'rendered'). captchaRenderedRef is the same fact as a ref, so the
+  // timeout below can read it without a stale closure.
+  const [captchaLoading, setCaptchaLoading] = useState(true);
+  const captchaRenderedRef = useRef(false);
+  // The WebView's source, memoised per site key: rebuilding the HTML
+  // string on every render would hand the WebView a new source object
+  // and make it reload the page (wiping a rendered checkbox) whenever
+  // any state changes, e.g. when 'rendered' hides the loading line.
+  const captchaSource = useMemo(
+    () => (captchaSiteKey ? { html: buildCaptchaHtml(captchaSiteKey), baseUrl: 'https://hcaptcha.com' } : null),
+    [captchaSiteKey]
+  );
+
+  // If the CAPTCHA WebView never reports back, fail loudly instead of
+  // a silent blank box. The page itself posts 'error'/'render-empty'
+  // within 15s when its JS runs; this timer is the backup for when
+  // the page's JS never runs at all. It restarts whenever the overlay
+  // opens or the checkbox remounts (token expired), and only fires
+  // while the overlay is open and no 'rendered' arrived.
+  useEffect(() => {
+    if (!captchaSiteKey) {
+      return undefined;
+    }
+    captchaRenderedRef.current = false;
+    setCaptchaLoading(true);
+    const timerId = setTimeout(() => {
+      if (!captchaRenderedRef.current) {
+        setCaptchaSiteKey(null);
+        setCaptchaPending(false);
+        showAlert('CAPTCHA Failed', 'The CAPTCHA could not be displayed. Please check your connection and try again.');
+      }
+    }, 20000);
+    return () => clearTimeout(timerId);
+  }, [captchaSiteKey, captchaKey]);
 
   // Google Sign-In request (ID token flow: the token goes to our backend,
   // which verifies it with Google and returns the app's own JWT).
@@ -263,101 +394,12 @@ export default function LoginScreen() {
     }
   };
 
-  // hCaptcha checkbox, rendered directly in a WebView.
-  //
-  // Why not the @hcaptcha/react-native-hcaptcha <Hcaptcha> component?
-  // Its source — 4.1.0, the version installed here, and 5.0.0 — always
-  // calls hcaptcha.execute() as soon as the widget loads; with prewarm
-  // it renders the checkbox but silently drops the token when the user
-  // taps it (its executeRequested flag is only set by execute(), which
-  // the app never calls for a checkbox). No prop makes it a plain
-  // tap-the-checkbox widget, so it cannot do what this login screen
-  // needs. Rendering the checkbox ourselves only ever renders it:
-  // nothing executes until the user taps the box, and the token is
-  // posted straight back.
-  //
-  // Loading uses @hcaptcha/loader — the same loader the library itself
-  // uses, and the path that rendered the widget on this device. Two
-  // differences from the previous hand-rolled <script> tag that showed
-  // a blank box: it loads api.js from https://hcaptcha.com/1/api.js
-  // (not js.hcaptcha.com) with the library's
-  // host=<sitekey>.react-native.hcaptcha.com, retries twice on
-  // failure, and reports a load failure instead of hanging. The
-  // WebView also gets the library's postMessage patch (see top of
-  // file). The page still shows a loading line while it waits, and
-  // checks after render that the widget actually produced an iframe —
-  // if the container is still empty the render failed silently and
-  // the app is told, instead of a blank box.
-  const buildCaptchaHtml = (siteKey) => `<!DOCTYPE html>
-<html>
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<style>html,body{margin:0;padding:0;background:transparent;display:flex;flex-direction:column;justify-content:center;align-items:center;height:100%;} #loading{color:#a0a0a0;font-family:sans-serif;font-size:13px;text-align:center;}</style>
-<script>
-${hCaptchaLoaderInlineScript}
-</script>
-<script>
-  // Render-only: the widget is rendered and waits for the user to tap
-  // the checkbox. Nothing here calls hcaptcha.execute(), so the
-  // challenge can never start (or solve) itself.
-  function onCaptchaLoad() {
-    try {
-      hcaptcha.render('hcaptcha-container', {
-        sitekey: ${JSON.stringify(siteKey)},
-        size: 'normal',
-        theme: 'light',
-        callback: function(token) { window.ReactNativeWebView.postMessage(token); },
-        'expired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
-        'chalexpired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
-        'error-callback': function() { window.ReactNativeWebView.postMessage('error'); },
-        'open-callback': function() { window.ReactNativeWebView.postMessage('open'); },
-        'close-callback': function() { window.ReactNativeWebView.postMessage('challenge-closed'); }
-      });
-      var loading = document.getElementById('loading');
-      if (loading) loading.style.display = 'none';
-      // The render call can fail silently (e.g. a bad site key) and leave
-      // an empty container with no error callback. If there is still no
-      // widget iframe a few seconds later, say so instead of a blank box.
-      setTimeout(function() {
-        var container = document.getElementById('hcaptcha-container');
-        if (container && !container.querySelector('iframe')) {
-          window.ReactNativeWebView.postMessage('render-empty');
-        }
-      }, 4000);
-    } catch (e) {
-      window.ReactNativeWebView.postMessage('error');
-    }
-  }
-  // If the API script itself never loads, fail loudly after 15s instead
-  // of leaving a blank box forever.
-  setTimeout(function() {
-    if (!window.hcaptcha) {
-      window.ReactNativeWebView.postMessage('error');
-    }
-  }, 15000);
-  if (typeof window.hCaptchaLoader === 'function') {
-    window.hCaptchaLoader({
-      scriptSource: 'https://hcaptcha.com/1/api.js',
-      render: 'explicit',
-      host: ${JSON.stringify(siteKey + '.react-native.hcaptcha.com')}
-    }).then(onCaptchaLoad).catch(function() {
-      window.ReactNativeWebView.postMessage('error');
-    });
-  } else {
-    window.ReactNativeWebView.postMessage('error');
-  }
-</script>
-</head>
-<body>
-<div id="loading">Loading CAPTCHA…</div>
-<div id="hcaptcha-container"></div>
-</body>
-</html>`;
 
   // hCaptcha checkbox result. The WebView posts the token string once
   // the user taps the checkbox and passes, or one of the lifecycle
-  // words: 'open' (the challenge opened), 'challenge-closed'/'cancel'
+  // words: 'page-loaded' (the page's JS is running),
+  // 'rendered' (the widget painted and the checkbox is on screen),
+  // 'open' (the challenge opened), 'challenge-closed'/'cancel'
   // (the user dismissed it), 'expired' (the token went stale before it
   // was used), 'error' (the widget failed to load), 'render-empty'
   // (the widget rendered nothing). A token is a long
@@ -367,6 +409,18 @@ ${hCaptchaLoaderInlineScript}
   const handleCaptchaMessage = (event) => {
     const data = event?.nativeEvent?.data;
     if (!data || typeof data !== 'string') {
+      return;
+    }
+    if (data === 'page-loaded') {
+      // The page's JS is running; the loader/render messages below
+      // will say whether the widget painted. Nothing to show yet.
+      return;
+    }
+    if (data === 'rendered') {
+      // The widget painted. Hide the loading line; the checkbox is
+      // on screen waiting for a tap.
+      captchaRenderedRef.current = true;
+      setCaptchaLoading(false);
       return;
     }
     if (data === 'open') {
@@ -671,22 +725,30 @@ ${hCaptchaLoaderInlineScript}
             <View style={styles.captchaBox}>
               <Text style={styles.captchaTitle}>Verify you're human</Text>
               <Text style={styles.captchaSubtitle}>Tap the checkbox below to continue signing in.</Text>
-              <WebView
-                key={captchaKey}
-                style={styles.captchaWebview}
-                source={{ html: buildCaptchaHtml(captchaSiteKey), baseUrl: 'https://hcaptcha.com' }}
-                onMessage={handleCaptchaMessage}
-                onError={() => {
-                  setCaptchaSiteKey(null);
-                  setCaptchaPending(false);
-                  showAlert('CAPTCHA Failed', 'Could not load the CAPTCHA. Please try again.');
-                }}
-                javaScriptEnabled
-                injectedJavaScript={patchPostMessageJsCode}
-                originWhitelist={['*']}
-                mixedContentMode="always"
-                scrollEnabled={false}
-              />
+              <View style={styles.captchaWebviewContainer}>
+                <WebView
+                  key={captchaKey}
+                  style={styles.captchaWebview}
+                  source={captchaSource}
+                  onMessage={handleCaptchaMessage}
+                  onError={() => {
+                    setCaptchaSiteKey(null);
+                    setCaptchaPending(false);
+                    showAlert('CAPTCHA Failed', 'Could not load the CAPTCHA. Please try again.');
+                  }}
+                  javaScriptEnabled
+                  injectedJavaScript={patchPostMessageJsCode}
+                  automaticallyAdjustContentInsets
+                  originWhitelist={['*']}
+                  mixedContentMode="always"
+                  scrollEnabled={false}
+                />
+                {captchaLoading && (
+                  <View style={styles.captchaLoadingOverlay}>
+                    <Text style={styles.captchaLoadingText}>Loading CAPTCHA…</Text>
+                  </View>
+                )}
+              </View>
               <TouchableOpacity onPress={handleCaptchaCancel}>
                 <Text style={styles.captchaCancel}>Cancel</Text>
               </TouchableOpacity>
@@ -781,12 +843,30 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 12,
   },
-  // The hCaptcha checkbox is 303x78 at normal size. The WebView needs
-  // this explicit size: with no height it renders nothing at all.
-  captchaWebview: {
+  // The hCaptcha checkbox is 303x78 at normal size. The container View
+  // gives the WebView its size (the library's Hcaptcha does the same:
+  // a flex:1 container holding a WebView that fills it); a bare
+  // WebView with an explicit size inside this box did not paint on
+  // the device. The loading line is native and sits over the WebView
+  // until the page reports 'rendered'.
+  captchaWebviewContainer: {
     width: 303,
     height: 78,
+  },
+  captchaWebview: {
+    flex: 1,
     backgroundColor: 'transparent',
+  },
+  captchaLoadingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#1e1e1e',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  captchaLoadingText: {
+    color: '#a0a0a0',
+    fontSize: 13,
+    textAlign: 'center',
   },
   captchaOverlay: {
     ...StyleSheet.absoluteFillObject,
