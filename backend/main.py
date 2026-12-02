@@ -2458,6 +2458,8 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
 def create_listing(photo: UploadFile = File(...), title: str = Form(...),
                    price: float = Form(0.0), description: str = Form(...),
                    contact_info: str = Form(...), category: str = Form("Other"),
+                   is_obo: bool = Form(False),
+                   accepts_trades: bool = Form(False),
                    db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     title = (title or "").strip()
