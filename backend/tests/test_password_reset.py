@@ -30,6 +30,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
@@ -56,6 +57,7 @@ def db(app):
     try:
         yield session
     finally:
+        session.query(app.FailedLoginAttempt).delete()
         session.query(app.VerificationPin).delete()
         session.query(app.User).delete()
         session.commit()
@@ -127,6 +129,30 @@ def _verify(app, db, email, code):
 def _wrong_code(real_code):
     """A 6-digit code guaranteed to differ from the real one."""
     return "000000" if real_code != "000000" else "111111"
+
+
+def _login_request(ip="127.0.0.1"):
+    """A bare starlette Request carrying the given client IP."""
+    return Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/login",
+        "headers": [],
+        "client": (ip, 12345),
+    })
+
+
+def _login(app, db, email, password):
+    """Call POST /login directly. Returns (status, detail-or-response)."""
+    try:
+        result = app.login(
+            body=app.LoginRequest(email=email, password=password, captcha_token=None),
+            request=_login_request(),
+            db=db,
+        )
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    return 200, result
 
 
 # ---------------------------------------------------------------------------
@@ -257,8 +283,9 @@ def test_confirm_fifth_wrong_attempt_invalidates_code(app, db, user, outbox):
     with pytest.raises(HTTPException, match="Too many incorrect attempts"):
         _confirm(app, db, "reset-me@example.com", wrong, "new-password")
     assert db.query(app.VerificationPin).count() == 0
-    # Assert: even the correct code no longer works.
-    with pytest.raises(HTTPException, match="No reset code found"):
+    # Assert: even the correct code no longer works — and the failure is
+    # the same generic message as an unknown email, not a distinct one.
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _confirm(app, db, "reset-me@example.com", real_code, "new-password")
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)
@@ -277,8 +304,9 @@ def test_confirm_verify_purpose_pin_does_not_reset_password(app, db, user):
         expires_at=datetime.utcnow() + timedelta(minutes=15),
     ))
     db.commit()
-    # Act / Assert: the verify code is invisible to password reset.
-    with pytest.raises(HTTPException, match="No reset code found"):
+    # Act / Assert: the verify code is invisible to password reset — the
+    # failure is the generic one, same as an unknown email.
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _confirm(app, db, "reset-me@example.com", "123456", "new-password")
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)
@@ -320,17 +348,38 @@ def test_confirm_empty_new_password_is_rejected_and_keeps_pin(app, db, user, out
 
 
 # ---------------------------------------------------------------------------
-# Re-request: the old code stops working
+# Re-request: throttled inside the cooldown, new code after it
 # ---------------------------------------------------------------------------
 
-def test_re_request_invalidates_previous_code(app, db, user, outbox):
-    # Arrange: two codes requested in a row.
+def test_re_request_within_cooldown_sends_no_new_code(app, db, user, outbox):
+    # Arrange: one code requested.
     _request(app, db, "reset-me@example.com")
     first_code = _code_from(outbox, 0)
+    assert len(outbox) == 1
+    # Act: an immediate re-request is throttled, not a fresh code.
+    result = _request(app, db, "reset-me@example.com")
+    # Assert: the response is still the generic success...
+    assert result["detail"].startswith("If an account exists")
+    # ...but nothing new was sent and the first code still works.
+    assert len(outbox) == 1
+    assert db.query(app.VerificationPin).count() == 1
+    assert _verify(app, db, "reset-me@example.com", first_code) == {"detail": "Reset code verified."}
+
+
+def test_re_request_after_cooldown_invalidates_previous_code(app, db, user, outbox):
+    # Arrange: one code requested, then aged past the cooldown.
+    _request(app, db, "reset-me@example.com")
+    first_code = _code_from(outbox, 0)
+    pin_row = db.query(app.VerificationPin).one()
+    pin_row.created_at = datetime.utcnow() - timedelta(
+        seconds=app.PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS + 1
+    )
+    db.commit()
+    # Act: a re-request after the cooldown issues a new code.
     _request(app, db, "reset-me@example.com")
     second_code = _code_from(outbox, 1)
     assert len(outbox) == 2
-    # Act / Assert: the first code is dead (it no longer matches the live PIN)...
+    # Assert: the first code is dead (it no longer matches the live PIN)...
     with pytest.raises(HTTPException, match="Incorrect code"):
         _confirm(app, db, "reset-me@example.com", first_code, "new-password")
     db.refresh(user)
@@ -341,6 +390,85 @@ def test_re_request_invalidates_previous_code(app, db, user, outbox):
     assert app.pwd_context.verify("brand-new-password", user.hashed_password)
     # Only one PIN row ever existed at a time.
     assert db.query(app.VerificationPin).count() == 0
+
+
+def test_re_request_does_not_reset_attempt_budget(app, db, user, outbox):
+    # Arrange: a code with four wrong guesses already spent on it.
+    _request(app, db, "reset-me@example.com")
+    first_code = _code_from(outbox, 0)
+    wrong = _wrong_code(first_code)
+    for _ in range(app.VERIFICATION_PIN_MAX_ATTEMPTS - 1):
+        with pytest.raises(HTTPException, match="Incorrect code"):
+            _confirm(app, db, "reset-me@example.com", wrong, "new-password")
+    assert db.query(app.VerificationPin).one().attempts == 4
+    # Age the PIN past the cooldown so a re-request is allowed.
+    pin_row = db.query(app.VerificationPin).one()
+    pin_row.created_at = datetime.utcnow() - timedelta(
+        seconds=app.PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS + 1
+    )
+    db.commit()
+    # Act: re-request issues a new code...
+    _request(app, db, "reset-me@example.com")
+    second_code = _code_from(outbox, 1)
+    # Assert: ...but the new code inherits the spent budget (4 of 5 used),
+    # so one more wrong guess invalidates it instead of granting 5 fresh.
+    new_pin_row = db.query(app.VerificationPin).one()
+    assert new_pin_row.attempts == 4
+    with pytest.raises(HTTPException, match="Too many incorrect attempts"):
+        _confirm(app, db, "reset-me@example.com", _wrong_code(second_code), "new-password")
+    assert db.query(app.VerificationPin).count() == 0
+
+
+# ---------------------------------------------------------------------------
+# Generic failure: unknown email and known email with no live code must
+# fail with the exact same message, in both confirm and verify-code.
+# ---------------------------------------------------------------------------
+
+def test_confirm_unknown_email_and_no_code_return_same_message(app, db, user, outbox):
+    # Arrange: no code requested at all for the known user.
+    # Act: confirm against an unknown email and against the known email.
+    with pytest.raises(HTTPException) as unknown_exc:
+        _confirm(app, db, "nobody-here@example.com", "123456", "new-password")
+    with pytest.raises(HTTPException) as known_exc:
+        _confirm(app, db, "reset-me@example.com", "123456", "new-password")
+    # Assert: identical status and identical message — no leak.
+    assert unknown_exc.value.status_code == known_exc.value.status_code == 400
+    assert unknown_exc.value.detail == known_exc.value.detail == app.RESET_CODE_GENERIC_FAILURE
+
+
+def test_verify_unknown_email_and_no_code_return_same_message(app, db, user, outbox):
+    # Arrange: no code requested at all for the known user.
+    # Act: verify-code against an unknown email and against the known email.
+    with pytest.raises(HTTPException) as unknown_exc:
+        _verify(app, db, "nobody-here@example.com", "123456")
+    with pytest.raises(HTTPException) as known_exc:
+        _verify(app, db, "reset-me@example.com", "123456")
+    # Assert: identical status and identical message — no leak.
+    assert unknown_exc.value.status_code == known_exc.value.status_code == 400
+    assert unknown_exc.value.detail == known_exc.value.detail == app.RESET_CODE_GENERIC_FAILURE
+
+
+# ---------------------------------------------------------------------------
+# Confirm clears the failed-login counter (issue #101 gate)
+# ---------------------------------------------------------------------------
+
+def test_confirm_clears_failed_login_counter(app, db, user, outbox):
+    # Arrange: five failed logins gate the account behind the CAPTCHA.
+    for _ in range(app.CAPTCHA_FAILED_ATTEMPT_THRESHOLD):
+        db.add(app.FailedLoginAttempt(email="reset-me@example.com", ip_address="127.0.0.1"))
+    db.commit()
+    status, _detail = _login(app, db, "reset-me@example.com", "old-password")
+    assert status == 403  # CAPTCHA-gated, even with the right password.
+    # Act: reset the password with a correct code.
+    _request(app, db, "reset-me@example.com")
+    code = _code_from(outbox)
+    _confirm(app, db, "reset-me@example.com", code, "brand-new-password")
+    # Assert: the failed-login rows for this email are gone...
+    assert db.query(app.FailedLoginAttempt).count() == 0
+    # ...and the user can log in with the new password, no CAPTCHA needed.
+    status, result = _login(app, db, "reset-me@example.com", "brand-new-password")
+    assert status == 200
+    assert result.email == "reset-me@example.com"
 
 
 # ---------------------------------------------------------------------------
@@ -414,8 +542,9 @@ def test_verify_fifth_wrong_attempt_invalidates_code(app, db, user, outbox):
     with pytest.raises(HTTPException, match="Too many incorrect attempts"):
         _verify(app, db, "reset-me@example.com", wrong)
     assert db.query(app.VerificationPin).count() == 0
-    # Assert: even the correct code no longer verifies.
-    with pytest.raises(HTTPException, match="No reset code found"):
+    # Assert: even the correct code no longer verifies — and the failure
+    # is the same generic message as an unknown email, not a distinct one.
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _verify(app, db, "reset-me@example.com", real_code)
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)
@@ -441,8 +570,9 @@ def test_verify_verify_purpose_pin_does_not_verify(app, db, user):
         expires_at=datetime.utcnow() + timedelta(minutes=15),
     ))
     db.commit()
-    # Act / Assert: the verify code is invisible to password reset.
-    with pytest.raises(HTTPException, match="No reset code found"):
+    # Act / Assert: the verify code is invisible to password reset — the
+    # failure is the generic one, same as an unknown email.
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _verify(app, db, "reset-me@example.com", "123456")
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)

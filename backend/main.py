@@ -569,7 +569,26 @@ def _generate_pin() -> str:
 
 def _issue_verification_pin(db: Session, user: User, purpose: str) -> str:
     """Invalidate any live PIN for this user+purpose, then issue a fresh one.
-    Returns the plain-text PIN (only the bcrypt hash is stored)."""
+    Returns the plain-text PIN (only the bcrypt hash is stored).
+
+    The fresh PIN inherits the live PIN's attempt count: re-requesting a
+    code must not hand out a fresh 5 guesses (reset-flow brute force).
+    Only a live (unexpired) PIN's attempts carry over; an expired PIN's
+    budget died with it, so a code re-requested after expiry starts at 0.
+    """
+    now = datetime.utcnow()
+    live_pin = (
+        db.query(VerificationPin)
+        .filter(
+            VerificationPin.user_id == user.id,
+            VerificationPin.purpose == purpose,
+            VerificationPin.used_at.is_(None),
+            VerificationPin.expires_at >= now,
+        )
+        .order_by(VerificationPin.created_at.desc())
+        .first()
+    )
+    carried_attempts = live_pin.attempts if live_pin else 0
     db.query(VerificationPin).filter(
         VerificationPin.user_id == user.id,
         VerificationPin.purpose == purpose,
@@ -580,7 +599,8 @@ def _issue_verification_pin(db: Session, user: User, purpose: str) -> str:
         user_id=user.id,
         purpose=purpose,
         pin_hash=pwd_context.hash(pin),
-        expires_at=datetime.utcnow() + timedelta(minutes=VERIFICATION_PIN_TTL_MINUTES),
+        expires_at=now + timedelta(minutes=VERIFICATION_PIN_TTL_MINUTES),
+        attempts=carried_attempts,
     ))
     db.commit()
     return pin
@@ -655,6 +675,16 @@ def _clear_failed_logins(db: Session, email: str, ip_address: str) -> None:
             FailedLoginAttempt.email == email,
             FailedLoginAttempt.ip_address == ip_address,
         )
+    ).delete(synchronize_session=False)
+    db.commit()
+
+
+def _clear_failed_logins_for_email(db: Session, email: str) -> None:
+    """Clear the failed-login counter for an account after a successful
+    password reset, so the user is not still CAPTCHA-gated afterwards.
+    Email only: the reset proves ownership of the email, not of the IP."""
+    db.query(FailedLoginAttempt).filter(
+        FailedLoginAttempt.email == email
     ).delete(synchronize_session=False)
     db.commit()
 
@@ -1027,6 +1057,16 @@ def verify_email_verification_code(body: VerifyEmailCodeRequest, db: Session = D
 
 
 # --- Password Reset Endpoints (issue #99) ---
+# One generic failure for every reset-code problem that could reveal
+# whether an account exists or a code was issued (piekpk review #117):
+# an unknown email and a known email with no live code must fail with
+# the exact same message, so the endpoints can never be used to probe
+# which emails are registered.
+RESET_CODE_GENERIC_FAILURE = "Invalid or expired reset code. Request a new code."
+# Minimum gap between reset-code requests for the same email. Re-requesting
+# inside the window returns success without issuing or sending a new code,
+# so the reset flow cannot be spammed to churn through codes.
+PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS = 60
 # Reuses the Day 1 verification PIN system (purpose="reset"): the same
 # 6-digit bcrypt-hashed codes, 15-minute expiry, max 5 attempts. These
 # endpoints are unauthenticated (the user is locked out), so the request
@@ -1046,6 +1086,23 @@ def request_password_reset(body: PasswordResetRequest, db: Session = Depends(get
         raise HTTPException(status_code=500, detail="Email sending is not configured on the server")
     user = db.query(User).filter(User.email == email).first()
     if user:
+        # Per-email throttle: a code sent very recently is still live, so
+        # don't issue (or email) another one yet. Returns the same success
+        # as the happy path, and the live code keeps its attempt count.
+        now = datetime.utcnow()
+        live_pin = (
+            db.query(VerificationPin)
+            .filter(
+                VerificationPin.user_id == user.id,
+                VerificationPin.purpose == "reset",
+                VerificationPin.used_at.is_(None),
+                VerificationPin.expires_at >= now,
+            )
+            .order_by(VerificationPin.created_at.desc())
+            .first()
+        )
+        if live_pin and (now - live_pin.created_at).total_seconds() < PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS:
+            return {"detail": "If an account exists for this email, a password reset code has been sent.", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
         pin = _issue_verification_pin(db, user, purpose="reset")
         _send_email(
             user.email,
@@ -1075,7 +1132,7 @@ def verify_password_reset_code(body: PasswordResetVerifyCodeRequest, db: Session
     if not user:
         # Same generic failure as a wrong code: never reveal whether the
         # account exists.
-        raise HTTPException(status_code=400, detail="Invalid or expired reset code. Request a new code.")
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     pin_row = (
         db.query(VerificationPin)
         .filter(
@@ -1087,7 +1144,9 @@ def verify_password_reset_code(body: PasswordResetVerifyCodeRequest, db: Session
         .first()
     )
     if not pin_row:
-        raise HTTPException(status_code=400, detail="No reset code found. Request a new code.")
+        # Same generic failure as an unknown email: a known email with no
+        # live code must be indistinguishable from an unknown one.
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     if pin_row.expires_at < datetime.utcnow():
         db.delete(pin_row)
         db.commit()
@@ -1125,7 +1184,7 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
     if not user:
         # Same generic failure as a wrong code: never reveal whether the
         # account exists.
-        raise HTTPException(status_code=400, detail="Invalid or expired reset code. Request a new code.")
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     pin_row = (
         db.query(VerificationPin)
         .filter(
@@ -1137,7 +1196,9 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
         .first()
     )
     if not pin_row:
-        raise HTTPException(status_code=400, detail="No reset code found. Request a new code.")
+        # Same generic failure as an unknown email: a known email with no
+        # live code must be indistinguishable from an unknown one.
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     if pin_row.expires_at < datetime.utcnow():
         db.delete(pin_row)
         db.commit()
@@ -1160,6 +1221,9 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
     db.delete(pin_row)
     user.hashed_password = pwd_context.hash(body.new_password)
     db.commit()
+    # A successful reset clears the failed-login counter for this account,
+    # so the user is not still CAPTCHA-gated right after resetting.
+    _clear_failed_logins_for_email(db, email)
     return {"detail": "Password has been reset. You can now sign in with your new password."}
 
 
