@@ -5,6 +5,8 @@ export const MARKET_CATEGORIES = [
   'All', 'Wheels & Tires', 'Lighting', 'Recovery', 'Interior', 'Exterior', 'Other',
 ];
 
+export const MARKET_CONDITIONS = ['New', 'Like-new', 'Used', 'For parts'];
+
 /** Full URL for a backend-served photo path like /uploads/marketplace/x.jpg */
 export function photoUrl(path) {
   if (!path) return null;
@@ -45,6 +47,7 @@ export function listMarketplace({ q = '', category = 'All', includeSold = false,
   });
   if (includeSold) params.set('include_sold', 'true');
   if (sellerId) params.set('seller_id', String(sellerId));
+  if (condition) params.set('condition', condition);
   return reqJson(`/marketplace?${params.toString()}`);
 }
 
@@ -63,6 +66,7 @@ export async function createListing({ photoUri, title, price, description, conta
   formData.append('description', description);
   formData.append('contact_info', contactInfo);
   formData.append('category', category && category !== 'All' ? category : 'Other');
+  if (condition) formData.append('condition', condition);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60000);
