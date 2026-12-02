@@ -2436,6 +2436,8 @@ def cancel_trade(trade_id: int, db: Session = Depends(get_db),
 
 
 # --- Marketplace ---
+LISTING_CONDITIONS = ["New", "Like-new", "Used", "For parts"]
+
 def _listing_dict(db: Session, l: MarketListing) -> dict:
     return {
         "id": l.id, "user_id": l.user_id,
@@ -2452,6 +2454,7 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
 def create_listing(photo: UploadFile = File(...), title: str = Form(...),
                    price: float = Form(0.0), description: str = Form(...),
                    contact_info: str = Form(...), category: str = Form("Other"),
+                   condition: str = Form(None),
                    db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     title = (title or "").strip()
@@ -2468,6 +2471,10 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
     _require_clean(title, description, contact_info)
     if price < 0:
         raise HTTPException(status_code=400, detail="Price cannot be negative")
+    if not condition:
+        raise HTTPException(status_code=400, detail="Item condition is required")
+    if condition not in LISTING_CONDITIONS:
+        raise HTTPException(status_code=400, detail="Invalid condition")    
     if not photo.content_type or not photo.content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Photo must be an image")
     photo_data = photo.file.read(10 * 1024 * 1024 + 1)
@@ -2476,7 +2483,8 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
     listing = MarketListing(
         user_id=current_user.id, photo_url="", title=title, price=price,
         description=description, contact_info=contact_info,
-        category=(category or "Other").strip() or "Other")
+        category=(category or "Other").strip() or "Other",
+        condition=condition)
     db.add(listing)
     db.commit()
     db.refresh(listing)
