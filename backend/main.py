@@ -2484,7 +2484,8 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
     listing = MarketListing(
         user_id=current_user.id, photo_url="", title=title, price=price,
         description=description, contact_info=contact_info,
-        category=(category or "Other").strip() or "Other")
+        category=(category or "Other").strip() or "Other",
+        is_obo=is_obo, accepts_trades=accepts_trades)
     db.add(listing)
     db.commit()
     db.refresh(listing)
