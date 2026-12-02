@@ -238,8 +238,16 @@ export default function LoginScreen() {
       showAlert('Login Failed', (typeof detail === 'string' && detail) || detail?.message || 'Invalid email or password.');
     } catch (error) {
       console.error('Network error:', error);
-      // TEMP DIAGNOSTIC (remove after the connection issue is fixed).
-      showAlert('DEBUG: connection', `URL: ${API_URL}/login\nError: ${error?.message || String(error)}`);
+      // TEMP DIAGNOSTIC (remove after the connection issue is fixed):
+      // check whether the app can reach ANY site at all.
+      let netCheck = 'not tested';
+      try {
+        const t = await fetch('https://example.com');
+        netCheck = `example.com: HTTP ${t.status}`;
+      } catch (e2) {
+        netCheck = `example.com: FAILED (${e2?.message || String(e2)})`;
+      }
+      showAlert('DEBUG: connection', `URL: ${API_URL}/login\nError: ${error?.message || String(error)}\nNet check: ${netCheck}`);
     }
   };
 
