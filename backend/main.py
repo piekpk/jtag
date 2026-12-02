@@ -2435,6 +2435,13 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "created_at": l.created_at.isoformat() if l.created_at else None,
     }
 
+LISTING_EXPIRY_DAYS = 30
+
+
+def _listing_expired(l: MarketListing) -> bool:
+    if not l.created_at:
+        return False
+    return l.created_at < datetime.utcnow() - timedelta(days=LISTING_EXPIRY_DAYS)
 
 @app.post("/marketplace")
 def create_listing(photo: UploadFile = File(...), title: str = Form(...),
@@ -2481,6 +2488,7 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
 
 @app.get("/marketplace")
 def list_marketplace(q: str = None, category: str = None, include_sold: bool = False,
+                    include_expired: bool = False,
                      seller_id: int = None,
                      limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db),
@@ -2488,6 +2496,9 @@ def list_marketplace(q: str = None, category: str = None, include_sold: bool = F
     query = db.query(MarketListing)
     if not include_sold:
         query = query.filter(MarketListing.is_sold == False)  # noqa: E712
+    if not include_expired:
+        cutoff = datetime.utcnow() - timedelta(days=LISTING_EXPIRY_DAYS)
+        query = query.filter(MarketListing.created_at >= cutoff)
     if seller_id:
         query = query.filter(MarketListing.user_id == seller_id)
     if category and category.lower() != "all":
