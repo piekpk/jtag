@@ -76,3 +76,100 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     listing_id = created.json()["id"]
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
+
+def _age_listing(listing_id, days):
+    import main
+    from datetime import datetime, timedelta
+
+    from models import MarketListing
+
+    db = main.SessionLocal()
+    try:
+        listing = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
+        listing.created_at = datetime.utcnow() - timedelta(days=days)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _feed_ids(client, headers, **params):
+    response = client.get("/marketplace", params=params, headers=headers)
+    assert response.status_code == 200, response.text
+    return [l["id"] for l in response.json()["listings"]]
+
+
+def test_expired_listing_hidden_from_feed(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, a_headers, title="Old bumper")
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    _age_listing(listing_id, 31)
+    assert listing_id not in _feed_ids(client, b_headers)
+
+
+def test_listing_29_days_still_in_feed(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, a_headers, title="Fresh-ish bumper")
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    _age_listing(listing_id, 29)
+    assert listing_id in _feed_ids(client, b_headers)
+
+
+def test_expired_listing_still_in_my_listings(client, user_a):
+    a_id, a_headers = user_a
+    created = _create_listing(client, a_headers, title="My old bumper")
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    _age_listing(listing_id, 31)
+    ids = _feed_ids(client, a_headers, seller_id=a_id,
+                    include_sold="true", include_expired="true")
+    assert listing_id in ids
+
+
+def test_repost_expired_listing_reactivates(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, a_headers, title="Repost me")
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    _age_listing(listing_id, 31)
+    assert listing_id not in _feed_ids(client, b_headers)
+    response = client.post(f"/marketplace/{listing_id}/repost", headers=a_headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] == listing_id
+    assert listing_id in _feed_ids(client, b_headers)
+
+
+def test_repost_active_listing_400(client, user_a):
+    _a_id, a_headers = user_a
+    created = _create_listing(client, a_headers, title="Still active")
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    response = client.post(f"/marketplace/{listing_id}/repost", headers=a_headers)
+    assert response.status_code == 400
+
+
+def test_repost_other_users_listing_403(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, a_headers, title="Not yours to repost")
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    _age_listing(listing_id, 31)
+    response = client.post(f"/marketplace/{listing_id}/repost", headers=b_headers)
+    assert response.status_code == 403
+
+
+def test_repost_sold_listing_400(client, user_a):
+    _a_id, a_headers = user_a
+    created = _create_listing(client, a_headers, title="Sold and old")
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    sold = client.post(f"/marketplace/{listing_id}/sold", headers=a_headers)
+    assert sold.status_code == 200, sold.text
+    _age_listing(listing_id, 31)
+    response = client.post(f"/marketplace/{listing_id}/repost", headers=a_headers)
+    assert response.status_code == 400
