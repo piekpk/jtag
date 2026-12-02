@@ -2555,6 +2555,18 @@ def mark_listing_sold(listing_id: int, sold: bool = True,
     db.commit()
     return _listing_dict(db, l)
 
+@app.post("/marketplace/{listing_id}/repost")
+def repost_listing(listing_id: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    if l.is_sold:
+        raise HTTPException(status_code=400, detail="Sold listings can't be reposted")
+    if not _listing_expired(l):
+        raise HTTPException(status_code=400, detail="Listing has not expired yet")
+    l.created_at = datetime.utcnow()
+    db.commit()
+    db.refresh(l)
+    return _listing_dict(db, l)
 
 # --- Admin web panel ---
 # Single-page admin UI served at /admin. Sign in with an admin account;
