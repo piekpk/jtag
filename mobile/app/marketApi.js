@@ -41,7 +41,7 @@ async function reqJson(path, options = {}) {
   }
 }
 
-export function listMarketplace({ q = '', category = 'All', includeSold = false, sellerId = null, limit = 50, offset = 0 } = {}) {
+export function listMarketplace({ q = '', category = 'All', condition = '',includeSold = false, sellerId = null, limit = 50, offset = 0 } = {}) {
   const params = new URLSearchParams({
     q, category, limit: String(limit), offset: String(offset),
   });

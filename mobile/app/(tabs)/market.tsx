@@ -9,7 +9,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, deleteListing, markListingSold, getListing,
-  photoUrl, MARKET_CATEGORIES,
+  photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -44,6 +44,7 @@ export default function MarketScreen() {
   const [query, setQuery] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [category, setCategory] = useState('All');
+  const [condFilter, setCondFilter] = useState('');
   const [myUserId, setMyUserId] = useState(null);
   const [selected, setSelected] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
@@ -75,6 +76,8 @@ export default function MarketScreen() {
   const [cTitle, setCTitle] = useState('');
   const [cPrice, setCPrice] = useState('');
   const [cCategory, setCCategory] = useState('Other');
+  const [cCondition, setCCondition] = useState('');
+  const [conditionError, setConditionError] = useState('');
   const [cDesc, setCDesc] = useState('');
   const [cContact, setCContact] = useState('');
   const [posting, setPosting] = useState(false);
@@ -106,7 +109,7 @@ export default function MarketScreen() {
   const load = useCallback(async () => {
     try {
       setLoadError(null);
-      const data = await listMarketplace({ q: debouncedQ, category });
+      const data = await listMarketplace({ q: debouncedQ, category, condition: condFilter || undefined, });
       setListings(data.listings || []);
     } catch (e) {
       setLoadError(e.message || 'Could not load marketplace.');
@@ -114,7 +117,7 @@ export default function MarketScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [debouncedQ, category]);
+  }, [debouncedQ, category, condFilter]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
