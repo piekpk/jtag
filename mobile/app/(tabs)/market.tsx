@@ -147,6 +147,7 @@ export default function MarketScreen() {
     if (!cTitle.trim()) { showAlert('Title required', 'Give your listing a title.'); return; }
     if (!cDesc.trim()) { showAlert('Description required', 'Describe the item.'); return; }
     if (!cContact.trim()) { showAlert('Contact info required', 'Tell buyers how to reach you.'); return; }
+    if (!cCondition) { setConditionError('Item condition is required'); return; }
     const price = parseFloat(cPrice);
     if (cPrice.trim() && (isNaN(price) || price < 0)) {
       showAlert('Invalid price', 'Enter a valid price (numbers only).'); return;
@@ -214,6 +215,9 @@ export default function MarketScreen() {
             <Text style={styles.price}>{formatPrice(l.price)}</Text>
           </View>
           <Text style={styles.meta}>{l.seller_name} · {timeAgo(l.created_at)}</Text>
+          {!!l.condition && (
+            <View style={styles.condBadge}><Text style={styles.condBadgeText}>{l.condition}</Text></View>
+          )}
           <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
           <View style={styles.sellerRow}>
             <View style={styles.avatar}>
@@ -276,6 +280,15 @@ export default function MarketScreen() {
         ))}
       </ScrollView>
 
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+        {['', ...MARKET_CONDITIONS].map((c) => (
+          <TouchableOpacity key={c || 'all'} onPress={() => setCondFilter(c)}
+            style={[styles.chip, condFilter === c && styles.chipOn]}>
+            <Text style={[styles.chipText, condFilter === c && styles.chipTextOn]}>{c || 'All conditions'}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+
       {loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
       ) : loadError ? (
@@ -324,6 +337,9 @@ export default function MarketScreen() {
                     {selected.seller_name} · {timeAgo(selected.created_at)} · {selected.category}
                     {selected.is_sold ? ' · SOLD' : ''}
                   </Text>
+                  {!!selected.condition && (
+                    <View style={styles.condBadge}><Text style={styles.condBadgeText}>{selected.condition}</Text></View>
+                  )}
                   <Text style={styles.detailDesc}>{selected.description}</Text>
                   <Text style={styles.contactLabel}>CONTACT</Text>
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
@@ -396,6 +412,16 @@ export default function MarketScreen() {
                   </TouchableOpacity>
                 ))}
               </View>
+              <Text style={styles.flabel}>Condition</Text>
+              <View style={styles.catWrap}>
+                {MARKET_CONDITIONS.map((c) => (
+                  <TouchableOpacity key={c} onPress={() => { setCCondition(c); setConditionError(''); }}
+                    style={[styles.chip, cCondition === c && styles.chipOn]}>
+                    <Text style={[styles.chipText, cCondition === c && styles.chipTextOn]}>{c}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              {!!conditionError && <Text style={styles.conditionError}>{conditionError}</Text>}
               <Text style={styles.flabel}>Description</Text>
               <TextInput style={[styles.field, styles.fieldBig]} multiline maxLength={1000}
                 placeholder="Condition, fitment, mileage, reason for selling…"
@@ -460,6 +486,10 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  condRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
+  conditionError: { color: '#c0392b', fontSize: 13, marginTop: 4, marginBottom: 8 },
+  condBadge: { alignSelf: 'flex-start', backgroundColor: '#eef2ff', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginTop: 4 },
+  condBadgeText: { fontSize: 12, fontWeight: '600', color: '#3730a3' },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
