@@ -77,6 +77,8 @@ export default function MarketScreen() {
   const [cCategory, setCCategory] = useState('Other');
   const [cDesc, setCDesc] = useState('');
   const [cContact, setCContact] = useState('');
+  const [cObo, setCObo] = useState(false);
+  const [cTrades, setCTrades] = useState(false);
   const [posting, setPosting] = useState(false);
 
   useEffect(() => {
@@ -208,7 +210,7 @@ export default function MarketScreen() {
         <View style={styles.cbody}>
           <View style={styles.row1}>
             <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
-            <Text style={styles.price}>{formatPrice(l.price)}</Text>
+            <Text style={styles.price}>{formatPrice(l.price)}{l.is_obo ? ' OBO' : ''}</Text>
           </View>
           <Text style={styles.meta}>{l.seller_name} · {timeAgo(l.created_at)}</Text>
           <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
@@ -321,6 +323,9 @@ export default function MarketScreen() {
                     {selected.seller_name} · {timeAgo(selected.created_at)} · {selected.category}
                     {selected.is_sold ? ' · SOLD' : ''}
                   </Text>
+                  {!!selected.accepts_trades && (
+                    <View style={styles.tradeBadge}><Text style={styles.tradeBadgeText}>Open to trades</Text></View>
+                  )}
                   <Text style={styles.detailDesc}>{selected.description}</Text>
                   <Text style={styles.contactLabel}>CONTACT</Text>
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
@@ -384,6 +389,17 @@ export default function MarketScreen() {
               <Text style={styles.flabel}>Price</Text>
               <TextInput style={styles.field} placeholder="$ 0" placeholderTextColor="#8e8e93"
                 value={cPrice} onChangeText={setCPrice} keyboardType="decimal-pad" />
+              <Text style={styles.flabel}>Price options</Text>
+              <View style={styles.catWrap}>
+                <TouchableOpacity onPress={() => setCObo(!cObo)}
+                  style={[styles.chip, cObo && styles.chipOn]}>
+                  <Text style={[styles.chipText, cObo && styles.chipTextOn]}>Or best offer</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => setCTrades(!cTrades)}
+                  style={[styles.chip, cTrades && styles.chipOn]}>
+                  <Text style={[styles.chipText, cTrades && styles.chipTextOn]}>Open to trades</Text>
+                </TouchableOpacity>
+              </View>
               <Text style={styles.flabel}>Category</Text>
               <View style={styles.catWrap}>
                 {MARKET_CATEGORIES.filter((c) => c !== 'All').map((c) => (
@@ -457,6 +473,8 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  tradeBadge: { alignSelf: 'flex-start', backgroundColor: '#ecfdf5', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginTop: 4 },
+  tradeBadgeText: { fontSize: 12, fontWeight: '600', color: '#065f46' },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
