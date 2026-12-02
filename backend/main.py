@@ -32,6 +32,12 @@ import profanity
 import holiday_ducks
 import jtapbot
 import fcm_direct
+from dotenv import load_dotenv
+
+# Load backend/.env (SMTP, hCaptcha, secrets) when present. Without this,
+# os.environ below reads only the process environment and .env is ignored,
+# so SMTP/HCaptcha stay empty and email sending reports "not configured".
+load_dotenv()
 
 # Password hashing setup
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
