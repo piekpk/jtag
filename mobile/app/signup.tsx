@@ -50,7 +50,20 @@ export default function SignupScreen() {
         }),
       });
 
-      const data = await response.json();
+      // TEMP DIAGNOSTIC (remove after the connection issue is fixed):
+      // read the body as text first so a non-JSON reply (e.g. an ngrok
+      // error page) can be shown instead of the generic popup.
+      const rawText = await response.text();
+      let data;
+      try {
+        data = JSON.parse(rawText);
+      } catch (jsonError) {
+        showAlert(
+          'DEBUG: bad response',
+          `URL: ${API_URL}/signup\nStatus: ${response.status}\nBody starts: ${rawText.slice(0, 200)}`
+        );
+        return;
+      }
 
       if (response.ok) {
         console.log("User successfully created! ID:", data.id);
@@ -67,7 +80,8 @@ export default function SignupScreen() {
       }
     } catch (error) {
       console.error("Network error:", error);
-      showAlert("Connection Error", "Failed to connect to the server. Please check your network and try again.");
+      // TEMP DIAGNOSTIC (remove after the connection issue is fixed).
+      showAlert("DEBUG: connection", `URL: ${API_URL}/signup\nError: ${error?.message || String(error)}`);
     } finally {
       setIsSubmitting(false);
     }

@@ -190,7 +190,20 @@ export default function LoginScreen() {
         }),
       });
 
-      const data = await response.json();
+      // TEMP DIAGNOSTIC (remove after the connection issue is fixed):
+      // read the body as text first so a non-JSON reply (e.g. an ngrok
+      // error page) can be shown instead of the generic popup.
+      const rawText = await response.text();
+      let data;
+      try {
+        data = JSON.parse(rawText);
+      } catch (jsonError) {
+        showAlert(
+          'DEBUG: bad response',
+          `URL: ${API_URL}/login\nStatus: ${response.status}\nBody starts: ${rawText.slice(0, 200)}`
+        );
+        return;
+      }
 
       if (response.ok) {
         await saveSession(data.id, data.access_token);
@@ -225,7 +238,8 @@ export default function LoginScreen() {
       showAlert('Login Failed', (typeof detail === 'string' && detail) || detail?.message || 'Invalid email or password.');
     } catch (error) {
       console.error('Network error:', error);
-      showAlert('Connection Error', 'Failed to connect to the server. Please check your network and try again.');
+      // TEMP DIAGNOSTIC (remove after the connection issue is fixed).
+      showAlert('DEBUG: connection', `URL: ${API_URL}/login\nError: ${error?.message || String(error)}`);
     }
   };
 
