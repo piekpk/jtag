@@ -579,15 +579,17 @@ def _client_ip(request: Optional[Request]) -> str:
     """Best-effort client IP for the CAPTCHA gate.
 
     The app sits behind ngrok, so request.client is the tunnel itself;
-    prefer X-Forwarded-For's first hop (the real client) when present.
+    prefer X-Forwarded-For when present. Take the LAST hop (the peer
+    closest to us), not the first: the first hop is client-controlled
+    and trivially spoofed, while the last hop is the one our proxy saw.
     """
     if request is None:
         return "unknown"
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+        last = forwarded.split(",")[-1].strip()
+        if last:
+            return last
     client = request.client
     return client.host if client else "unknown"
 
