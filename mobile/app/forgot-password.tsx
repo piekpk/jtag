@@ -15,13 +15,16 @@ import { showAlert } from './themedAlert.js';
 import { API_URL } from './config.js';
 import { getAuthHeaders } from './auth.js';
 
-// Forgot password screen (issue #99). Two steps: enter the account email
-// to have a 6-digit reset code emailed, then enter the code plus a new
-// password. Reuses the Day 1 verification PIN system (purpose="reset"),
-// so the code expires after 15 minutes and only works for resetting.
-// Reached from the "Forgot password?" link on the login screen.
+// Forgot password screen (issue #99). Three steps: enter the account
+// email to have a 6-digit reset code emailed, enter the code, then enter
+// a new password (twice). Reuses the Day 1 verification PIN system
+// (purpose="reset"), so the code expires after 15 minutes and only works
+// for resetting. The backend verifies the code together with the new
+// password (reset-confirm checks both), so a wrong code is reported when
+// the new password is submitted and the user is sent back to the code
+// step. Reached from the "Forgot password?" link on the login screen.
 export default function ForgotPasswordScreen() {
-  const [step, setStep] = useState<'email' | 'reset'>('email');
+  const [step, setStep] = useState<'email' | 'code' | 'password'>('email');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -48,7 +51,7 @@ export default function ForgotPasswordScreen() {
         // exists for the email — it never says which it was.
         showAlert('Code Sent', 'If an account exists for this email, a 6-digit reset code is on its way. It expires in 15 minutes.');
         setEmail(trimmedEmail);
-        setStep('reset');
+        setStep('code');
       } else {
         showAlert('Could Not Send Code', data.detail || 'Please try again.');
       }
@@ -60,10 +63,24 @@ export default function ForgotPasswordScreen() {
     }
   };
 
+  // Step 2 (code): the code itself is verified by the backend together
+  // with the new password (reset-confirm checks both), so here we only
+  // check the format and move on to the password step. A wrong code is
+  // reported when the password is submitted and sends the user back here.
+  const verifyCode = () => {
+    const trimmedCode = code.trim();
+    if (trimmedCode.length !== 6) {
+      showAlert('Invalid Code', 'Enter the 6-digit code from the email.');
+      return;
+    }
+    setStep('password');
+  };
+
   const handleReset = async () => {
     const trimmedCode = code.trim();
     if (trimmedCode.length !== 6) {
       showAlert('Invalid Code', 'Enter the 6-digit code from the email.');
+      setStep('code');
       return;
     }
     if (!newPassword) {
@@ -89,7 +106,14 @@ export default function ForgotPasswordScreen() {
         showAlert('Password Reset', 'Your password has been reset. Sign in with your new password.');
         router.replace('/');
       } else {
-        showAlert('Reset Failed', data.detail || 'That code did not work.');
+        // A bad/expired code is the usual failure: send the user back to
+        // the code step so they can re-enter it (or resend a fresh one).
+        const detail = data.detail || 'That code did not work.';
+        showAlert('Reset Failed', detail);
+        if (/code/i.test(detail)) {
+          setCode('');
+          setStep('code');
+        }
       }
     } catch (error) {
       console.error('Reset password network error:', error);
@@ -111,7 +135,9 @@ export default function ForgotPasswordScreen() {
             <Text style={styles.subtitle}>
               {step === 'email'
                 ? 'Enter the email for your account and we will send you a 6-digit reset code.'
-                : `We sent a 6-digit code to ${email}. Enter it below with your new password — the code expires in 15 minutes.`}
+                : step === 'code'
+                  ? `We sent a 6-digit code to ${email}. Enter it below — it expires in 15 minutes.`
+                  : 'Enter your new password below.'}
             </Text>
           </View>
 
@@ -141,7 +167,7 @@ export default function ForgotPasswordScreen() {
                 )}
               </TouchableOpacity>
             </View>
-          ) : (
+          ) : step === 'code' ? (
             <View style={styles.form}>
               <Text style={styles.label}>Reset Code</Text>
               <TextInput
@@ -156,10 +182,31 @@ export default function ForgotPasswordScreen() {
                 maxLength={6}
               />
 
+              <TouchableOpacity
+                style={styles.actionButton}
+                onPress={verifyCode}
+              >
+                <Text style={styles.actionButtonText}>Verify Code</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.resendButton}
+                onPress={requestCode}
+                disabled={isSending}
+              >
+                {isSending ? (
+                  <ActivityIndicator color="#d4af37" />
+                ) : (
+                  <Text style={styles.resendButtonText}>Resend code</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View style={styles.form}>
               <Text style={styles.label}>New Password</Text>
               <TextInput
                 style={styles.input}
-                placeholder="••••••••"
+                placeholder="Enter your new password"
                 placeholderTextColor="#8e8e93"
                 value={newPassword}
                 onChangeText={setNewPassword}
@@ -169,7 +216,7 @@ export default function ForgotPasswordScreen() {
               <Text style={styles.label}>Confirm New Password</Text>
               <TextInput
                 style={styles.input}
-                placeholder="••••••••"
+                placeholder="Re-enter your new password"
                 placeholderTextColor="#8e8e93"
                 value={confirmPassword}
                 onChangeText={setConfirmPassword}
@@ -190,14 +237,9 @@ export default function ForgotPasswordScreen() {
 
               <TouchableOpacity
                 style={styles.resendButton}
-                onPress={requestCode}
-                disabled={isSending}
+                onPress={() => setStep('code')}
               >
-                {isSending ? (
-                  <ActivityIndicator color="#d4af37" />
-                ) : (
-                  <Text style={styles.resendButtonText}>Resend code</Text>
-                )}
+                <Text style={styles.resendButtonText}>Back to code</Text>
               </TouchableOpacity>
             </View>
           )}

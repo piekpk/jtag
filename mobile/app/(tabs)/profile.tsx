@@ -498,6 +498,18 @@ export default function MyRigScreen() {
         ) : (
           <Text style={styles.subtitle}>{vehicleTitle}</Text>
         )}
+        {emailVerified !== null && (
+          <TouchableOpacity
+            style={[styles.emailBadge, emailVerified ? styles.emailBadgeVerified : styles.emailBadgeUnverified]}
+            onPress={() => { if (!emailVerified) router.push('/verify-email'); }}
+            disabled={emailVerified}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.emailBadgeText, emailVerified ? styles.emailBadgeTextVerified : styles.emailBadgeTextUnverified]}>
+              {emailVerified ? '✓ Email verified' : '✗ Email not verified — tap to verify'}
+            </Text>
+          </TouchableOpacity>
+        )}
         {validSocialLinks(socialLinks).length > 0 && (
           <View style={styles.socialRow}>
             {validSocialLinks(socialLinks).map((l) => {
@@ -882,6 +894,12 @@ const styles = StyleSheet.create({
   },
   verifyBannerText: { color: '#ffffff', fontSize: 14 },
   verifyBannerAction: { color: '#d4af37', fontSize: 14, fontWeight: '600' },
+  emailBadge: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, marginTop: 8 },
+  emailBadgeVerified: { backgroundColor: '#1e3d1e', borderWidth: 1, borderColor: '#2e7d32' },
+  emailBadgeUnverified: { backgroundColor: '#3d2a00', borderWidth: 1, borderColor: '#d4af37' },
+  emailBadgeText: { fontSize: 12, fontWeight: '700' },
+  emailBadgeTextVerified: { color: '#7ee787' },
+  emailBadgeTextUnverified: { color: '#f0c040' },
   headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   bellBtn: {
     width: 40, height: 40, borderRadius: 20, backgroundColor: '#1e1e1e',
