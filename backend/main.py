@@ -173,6 +173,17 @@ def _ensure_x_id_column():
     finally:
         conn.close()
 
+def _ensure_listing_condition_column():
+    """Lightweight migration: add market_listings.condition for Story 3.5."""
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(market_listings)")]
+        if "condition" not in cols:
+            conn.execute("ALTER TABLE market_listings ADD COLUMN condition TEXT")
+            conn.commit()
+            print("Migration: added market_listings.condition column.")
+    finally:
+        conn.close()
 
 def _install_duck_sprites():
     """Copy the bundled duck sprite library into the uploads dir.
@@ -2432,6 +2443,7 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "photo_url": l.photo_url, "title": l.title, "price": l.price,
         "description": l.description, "contact_info": l.contact_info,
         "category": l.category, "is_sold": l.is_sold,
+        "condition": l.condition,
         "created_at": l.created_at.isoformat() if l.created_at else None,
     }
 
