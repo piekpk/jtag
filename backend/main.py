@@ -473,6 +473,11 @@ class PasswordResetConfirmRequest(BaseModel):
     new_password: str
 
 
+class PasswordResetVerifyCodeRequest(BaseModel):
+    email: str
+    code: str
+
+
 # --- Email verification (SMTP) ---
 # Verification codes are sent from a dedicated Gmail account via SMTP.
 # All settings come from env vars; see backend/.env.example. Nothing is
@@ -1006,6 +1011,57 @@ def request_password_reset(body: PasswordResetRequest, db: Session = Depends(get
             "If you didn't ask for this code, you can ignore this email.",
         )
     return {"detail": "If an account exists for this email, a password reset code has been sent.", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
+
+
+@app.post("/auth/password-reset/verify-code")
+def verify_password_reset_code(body: PasswordResetVerifyCodeRequest, db: Session = Depends(get_db)):
+    """Check a password-reset code WITHOUT resetting the password.
+
+    Used by the app's reset flow so a wrong code is rejected at the code
+    step, before the user types a new password. Same rules as confirm: a
+    code issued for another purpose (e.g. an email-verification code)
+    never works here; wrong codes count toward 5 attempts; the 5th wrong
+    attempt invalidates the code; expired codes must be re-requested. On
+    success the code is NOT consumed and the password is NOT changed —
+    the app still has to call confirm with the same code and a new
+    password to actually reset it.
+    """
+    email = (body.email or "").strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        # Same generic failure as a wrong code: never reveal whether the
+        # account exists.
+        raise HTTPException(status_code=400, detail="Invalid or expired reset code. Request a new code.")
+    pin_row = (
+        db.query(VerificationPin)
+        .filter(
+            VerificationPin.user_id == user.id,
+            VerificationPin.purpose == "reset",
+            VerificationPin.used_at.is_(None),
+        )
+        .order_by(VerificationPin.created_at.desc())
+        .first()
+    )
+    if not pin_row:
+        raise HTTPException(status_code=400, detail="No reset code found. Request a new code.")
+    if pin_row.expires_at < datetime.utcnow():
+        db.delete(pin_row)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Reset code expired. Request a new code.")
+    if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+        db.delete(pin_row)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+    code = (body.code or "").strip()
+    if not pwd_context.verify(code, pin_row.pin_hash):
+        pin_row.attempts += 1
+        if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+            db.delete(pin_row)
+            db.commit()
+            raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+        db.commit()
+        raise HTTPException(status_code=400, detail="Incorrect code. Please try again.")
+    return {"detail": "Reset code verified."}
 
 
 @app.post("/auth/password-reset/confirm")

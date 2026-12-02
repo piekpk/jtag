@@ -19,10 +19,11 @@ import { getAuthHeaders } from './auth.js';
 // email to have a 6-digit reset code emailed, enter the code, then enter
 // a new password (twice). Reuses the Day 1 verification PIN system
 // (purpose="reset"), so the code expires after 15 minutes and only works
-// for resetting. The backend verifies the code together with the new
-// password (reset-confirm checks both), so a wrong code is reported when
-// the new password is submitted and the user is sent back to the code
-// step. Reached from the "Forgot password?" link on the login screen.
+// for resetting. The code is verified against the backend at the code
+// step (POST /auth/password-reset/verify-code), so a wrong code is
+// rejected there and never reaches the password step; confirm still
+// re-checks the code when the new password is submitted. Reached from
+// the "Forgot password?" link on the login screen.
 export default function ForgotPasswordScreen() {
   const [step, setStep] = useState<'email' | 'code' | 'password'>('email');
   const [email, setEmail] = useState('');
@@ -30,7 +31,19 @@ export default function ForgotPasswordScreen() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+
+  // Leave the password step for the code step. The typed passwords are
+  // cleared first: a password field that remounts with a value already
+  // set can show it in plain text on Android instead of masked, so a
+  // typed password is never carried back to the code step and forward
+  // again.
+  const goToCodeStep = () => {
+    setNewPassword('');
+    setConfirmPassword('');
+    setStep('code');
+  };
 
   const requestCode = async () => {
     const trimmedEmail = email.trim().toLowerCase();
@@ -63,17 +76,35 @@ export default function ForgotPasswordScreen() {
     }
   };
 
-  // Step 2 (code): the code itself is verified by the backend together
-  // with the new password (reset-confirm checks both), so here we only
-  // check the format and move on to the password step. A wrong code is
-  // reported when the password is submitted and sends the user back here.
-  const verifyCode = () => {
+  // Step 2 (code): the code is checked against the backend here
+  // (POST /auth/password-reset/verify-code), which only verifies it —
+  // it does not consume the code or change the password. A wrong code
+  // is rejected on this screen and never reaches the password step.
+  const verifyCode = async () => {
     const trimmedCode = code.trim();
     if (trimmedCode.length !== 6) {
       showAlert('Invalid Code', 'Enter the 6-digit code from the email.');
       return;
     }
-    setStep('password');
+    setIsVerifying(true);
+    try {
+      const response = await fetch(`${API_URL}/auth/password-reset/verify-code`, {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ email: email.trim().toLowerCase(), code: trimmedCode }),
+      });
+      const data = await response.json();
+      if (response.ok) {
+        setStep('password');
+      } else {
+        showAlert('Invalid Code', data.detail || 'That code did not work. Please try again.');
+      }
+    } catch (error) {
+      console.error('Verify reset code network error:', error);
+      showAlert('Connection Error', 'Failed to connect to the server. Please check your network and try again.');
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const handleReset = async () => {
@@ -108,11 +139,13 @@ export default function ForgotPasswordScreen() {
       } else {
         // A bad/expired code is the usual failure: send the user back to
         // the code step so they can re-enter it (or resend a fresh one).
+        // (The code was already checked at the code step, so this only
+        // happens if it expired between the two steps.)
         const detail = data.detail || 'That code did not work.';
         showAlert('Reset Failed', detail);
         if (/code/i.test(detail)) {
           setCode('');
-          setStep('code');
+          goToCodeStep();
         }
       }
     } catch (error) {
@@ -183,10 +216,15 @@ export default function ForgotPasswordScreen() {
               />
 
               <TouchableOpacity
-                style={styles.actionButton}
+                style={[styles.actionButton, isVerifying && styles.actionButtonDisabled]}
                 onPress={verifyCode}
+                disabled={isVerifying}
               >
-                <Text style={styles.actionButtonText}>Verify Code</Text>
+                {isVerifying ? (
+                  <ActivityIndicator color="#121212" />
+                ) : (
+                  <Text style={styles.actionButtonText}>Verify Code</Text>
+                )}
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -211,6 +249,9 @@ export default function ForgotPasswordScreen() {
                 value={newPassword}
                 onChangeText={setNewPassword}
                 secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                textContentType="newPassword"
               />
 
               <Text style={styles.label}>Confirm New Password</Text>
@@ -221,6 +262,9 @@ export default function ForgotPasswordScreen() {
                 value={confirmPassword}
                 onChangeText={setConfirmPassword}
                 secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                textContentType="newPassword"
               />
 
               <TouchableOpacity
@@ -237,7 +281,7 @@ export default function ForgotPasswordScreen() {
 
               <TouchableOpacity
                 style={styles.resendButton}
-                onPress={() => setStep('code')}
+                onPress={goToCodeStep}
               >
                 <Text style={styles.resendButtonText}>Back to code</Text>
               </TouchableOpacity>

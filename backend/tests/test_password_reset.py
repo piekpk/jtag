@@ -116,6 +116,14 @@ def _confirm(app, db, email, code, new_password):
     )
 
 
+def _verify(app, db, email, code):
+    """Check a reset code without resetting anything (new endpoint)."""
+    return app.verify_password_reset_code(
+        body=app.PasswordResetVerifyCodeRequest(email=email, code=code),
+        db=db,
+    )
+
+
 def _wrong_code(real_code):
     """A 6-digit code guaranteed to differ from the real one."""
     return "000000" if real_code != "000000" else "111111"
@@ -333,3 +341,108 @@ def test_re_request_invalidates_previous_code(app, db, user, outbox):
     assert app.pwd_context.verify("brand-new-password", user.hashed_password)
     # Only one PIN row ever existed at a time.
     assert db.query(app.VerificationPin).count() == 0
+
+
+# ---------------------------------------------------------------------------
+# Verify-code: check a code without resetting anything (new endpoint).
+# The app's reset flow calls this at the code step, so a wrong code is
+# rejected before the user types a new password. A successful check must
+# NOT consume the code and must NOT change the password — the same code
+# still has to work for confirm afterwards.
+# ---------------------------------------------------------------------------
+
+def test_verify_correct_code_succeeds_and_keeps_pin_and_password(app, db, user, outbox):
+    # Arrange
+    _request(app, db, "reset-me@example.com")
+    code = _code_from(outbox)
+    # Act
+    result = _verify(app, db, "reset-me@example.com", code)
+    # Assert
+    assert result["detail"] == "Reset code verified."
+    db.refresh(user)
+    assert app.pwd_context.verify("old-password", user.hashed_password)
+    # The PIN is untouched: still there, no attempts used, not consumed.
+    pin_row = db.query(app.VerificationPin).one()
+    assert pin_row.attempts == 0
+    assert pin_row.used_at is None
+    # And the same code still resets the password afterwards.
+    _confirm(app, db, "reset-me@example.com", code, "brand-new-password")
+    db.refresh(user)
+    assert app.pwd_context.verify("brand-new-password", user.hashed_password)
+
+
+def test_verify_wrong_code_is_rejected_and_counts_attempt(app, db, user, outbox):
+    # Arrange
+    _request(app, db, "reset-me@example.com")
+    # Act / Assert
+    with pytest.raises(HTTPException, match="Incorrect code"):
+        _verify(app, db, "reset-me@example.com", _wrong_code(_code_from(outbox)))
+    db.refresh(user)
+    assert app.pwd_context.verify("old-password", user.hashed_password)
+    # The wrong guess counts, but the PIN survives for another try.
+    pin_row = db.query(app.VerificationPin).one()
+    assert pin_row.attempts == 1
+
+
+def test_verify_expired_code_is_rejected(app, db, user, outbox):
+    # Arrange: issue a code, then move its expiry into the past.
+    _request(app, db, "reset-me@example.com")
+    code = _code_from(outbox)
+    pin_row = db.query(app.VerificationPin).one()
+    pin_row.expires_at = datetime.utcnow() - timedelta(minutes=1)
+    db.commit()
+    # Act / Assert
+    with pytest.raises(HTTPException, match="expired"):
+        _verify(app, db, "reset-me@example.com", code)
+    db.refresh(user)
+    assert app.pwd_context.verify("old-password", user.hashed_password)
+    # The expired PIN is cleaned up.
+    assert db.query(app.VerificationPin).count() == 0
+
+
+def test_verify_fifth_wrong_attempt_invalidates_code(app, db, user, outbox):
+    # Arrange
+    _request(app, db, "reset-me@example.com")
+    real_code = _code_from(outbox)
+    wrong = _wrong_code(real_code)
+    # Act: the first four wrong guesses keep the code alive...
+    for _ in range(app.VERIFICATION_PIN_MAX_ATTEMPTS - 1):
+        with pytest.raises(HTTPException, match="Incorrect code"):
+            _verify(app, db, "reset-me@example.com", wrong)
+    assert db.query(app.VerificationPin).count() == 1
+    # ...the fifth wrong guess invalidates it.
+    with pytest.raises(HTTPException, match="Too many incorrect attempts"):
+        _verify(app, db, "reset-me@example.com", wrong)
+    assert db.query(app.VerificationPin).count() == 0
+    # Assert: even the correct code no longer verifies.
+    with pytest.raises(HTTPException, match="No reset code found"):
+        _verify(app, db, "reset-me@example.com", real_code)
+    db.refresh(user)
+    assert app.pwd_context.verify("old-password", user.hashed_password)
+
+
+def test_verify_unknown_email_is_rejected_generically(app, db, user, outbox):
+    # Arrange: a real code exists for the real user.
+    _request(app, db, "reset-me@example.com")
+    code = _code_from(outbox)
+    # Act / Assert: the same code against an unknown email fails generically.
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
+        _verify(app, db, "nobody-here@example.com", code)
+    # The real user's PIN is untouched.
+    assert db.query(app.VerificationPin).count() == 1
+
+
+def test_verify_verify_purpose_pin_does_not_verify(app, db, user):
+    # Arrange: a PIN issued for email verification.
+    db.add(app.VerificationPin(
+        user_id=user.id,
+        purpose="verify",
+        pin_hash=app.pwd_context.hash("123456"),
+        expires_at=datetime.utcnow() + timedelta(minutes=15),
+    ))
+    db.commit()
+    # Act / Assert: the verify code is invisible to password reset.
+    with pytest.raises(HTTPException, match="No reset code found"):
+        _verify(app, db, "reset-me@example.com", "123456")
+    db.refresh(user)
+    assert app.pwd_context.verify("old-password", user.hashed_password)
