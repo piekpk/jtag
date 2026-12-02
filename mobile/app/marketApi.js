@@ -97,3 +97,6 @@ export const deleteListing = (id) =>
 
 export const markListingSold = (id, sold = true) =>
   reqJson(`/marketplace/${id}/sold?sold=${sold ? 'true' : 'false'}`, { method: 'POST' });
+
+export const repostListing = (id) =>
+  reqJson(`/marketplace/${id}/repost`, { method: 'POST' });
