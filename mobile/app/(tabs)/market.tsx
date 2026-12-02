@@ -9,7 +9,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, deleteListing, markListingSold, getListing,
-  listMyListings, photoUrl, MARKET_CATEGORIES,
+  listMyListings, repostListing, photoUrl, MARKET_CATEGORIES,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -241,6 +241,17 @@ export default function MarketScreen() {
       load();
     } catch (e) {
       showAlert('Update failed', e.message || 'Could not update the listing.');
+    }
+  };
+
+  const handleRepost = async (l) => {
+    try {
+      await repostListing(l.id);
+      showAlert('Reposted', 'Your listing is live again for 30 days.');
+      loadMine();
+      load();
+    } catch (e) {
+      showAlert('Repost failed', e.message || 'Could not repost the listing.');
     }
   };
 
