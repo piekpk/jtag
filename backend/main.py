@@ -2500,7 +2500,7 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
 
 
 @app.get("/marketplace")
-def list_marketplace(q: str = None, category: str = None, include_sold: bool = False,
+def list_marketplace(q: str = None, category: str = None, condition: str = None, include_sold: bool = False,
                      seller_id: int = None,
                      limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db),
@@ -2512,6 +2512,8 @@ def list_marketplace(q: str = None, category: str = None, include_sold: bool = F
         query = query.filter(MarketListing.user_id == seller_id)
     if category and category.lower() != "all":
         query = query.filter(MarketListing.category == category)
+    if condition:
+        query = query.filter(MarketListing.condition == condition)
     if q and q.strip():
         like = f"%{q.strip()}%"
         query = query.filter(or_(MarketListing.title.ilike(like),
