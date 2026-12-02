@@ -3,7 +3,7 @@
 
 Design:
 - Failed password logins are counted per account (email) and per client
-  IP (X-Forwarded-For first hop, else the direct peer). After
+  IP (X-Forwarded-For last hop, else the direct peer). After
   CAPTCHA_FAILED_ATTEMPT_THRESHOLD (5) failures for either side, /login
   rejects the login with captcha_required until a valid hCaptcha token is
   supplied and verified server-side. A successful login clears the
@@ -356,8 +356,21 @@ def test_verify_hcaptcha_empty_token_rejected(app):
 # ---------------------------------------------------------------------------
 
 def test_client_ip_prefers_forwarded_for(app):
+    # The LAST hop is the peer our proxy saw; the first hop is
+    # client-controlled and trivially spoofed, so it must not be trusted.
     req = _request(ip="10.0.0.1", forwarded_for="203.0.113.9, 10.0.0.1")
-    assert app._client_ip(req) == "203.0.113.9"
+    assert app._client_ip(req) == "10.0.0.1"
+
+
+def test_client_ip_takes_last_hop_of_a_long_chain(app):
+    req = _request(
+        ip="10.0.0.1", forwarded_for="203.0.113.9, 198.51.100.7, 10.0.0.1"
+    )
+    assert app._client_ip(req) == "10.0.0.1"
+
+
+def test_client_ip_single_forwarded_hop(app):
+    assert app._client_ip(_request(ip="10.0.0.1", forwarded_for="203.0.113.9")) == "203.0.113.9"
 
 
 def test_client_ip_falls_back_to_direct_peer(app):
