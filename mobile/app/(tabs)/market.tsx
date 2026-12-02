@@ -295,30 +295,36 @@ export default function MarketScreen() {
     const chipStyle = status === 'Sold' ? styles.statusSold
       : status === 'Expired' ? styles.statusExpired : styles.statusActive;
     return (
-      <TouchableOpacity key={l.id} style={styles.card}
-        onPress={() => setSelected(l)} activeOpacity={0.85}>
-        {photoUrl(l.photo_url) ? (
-          <Image source={{ uri: photoUrl(l.photo_url) }} style={styles.photo} resizeMode="cover" />
-        ) : (
-          <View style={[styles.photo, styles.photoFallback]}><Text style={styles.photoEmoji}>🏷️</Text></View>
-        )}
-        {l.is_sold && (
-          <View style={styles.soldBanner}><Text style={styles.soldText}>SOLD</Text></View>
-        )}
-        <View style={styles.cbody}>
-          <View style={styles.row1}>
-            <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
-            <Text style={styles.price}>{formatPrice(l.price)}</Text>
-          </View>
-          <View style={styles.statusRow}>
-            <View style={[styles.statusChip, chipStyle]}>
-              <Text style={styles.statusText}>{status}</Text>
+      <View key={l.id} style={styles.card}>
+        <TouchableOpacity onPress={() => setSelected(l)} activeOpacity={0.85}>
+          {photoUrl(l.photo_url) ? (
+            <Image source={{ uri: photoUrl(l.photo_url) }} style={styles.photo} resizeMode="cover" />
+          ) : (
+            <View style={[styles.photo, styles.photoFallback]}><Text style={styles.photoEmoji}>🏷️</Text></View>
+          )}
+          {l.is_sold && (
+            <View style={styles.soldBanner}><Text style={styles.soldText}>SOLD</Text></View>
+          )}
+          <View style={styles.cbody}>
+            <View style={styles.row1}>
+              <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
+              <Text style={styles.price}>{formatPrice(l.price)}</Text>
             </View>
-            <Text style={styles.myMeta}>{ageLabel(l)}</Text>
+            <View style={styles.statusRow}>
+              <View style={[styles.statusChip, chipStyle]}>
+                <Text style={styles.statusText}>{status}</Text>
+              </View>
+              <Text style={styles.myMeta}>{ageLabel(l)}</Text>
+            </View>
+            <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
           </View>
-          <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
-        </View>
-      </TouchableOpacity>
+        </TouchableOpacity>
+        {status === 'Expired' && (
+          <TouchableOpacity style={styles.repostBtn} onPress={() => handleRepost(l)} activeOpacity={0.85}>
+            <Text style={styles.repostBtnText}>Repost</Text>
+          </TouchableOpacity>
+        )}
+      </View>
     );
   };
 
@@ -594,6 +600,8 @@ const styles = StyleSheet.create({
   statusExpired: { backgroundColor: '#4a2323' },
   statusText: { color: '#ffffff', fontSize: 11, fontWeight: '800' },
   myMeta: { color: '#8e8e93', fontSize: 12 },
+  repostBtn: { backgroundColor: '#d4af37', marginHorizontal: 12, marginBottom: 12, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
+  repostBtnText: { color: '#121212', fontWeight: '800', fontSize: 14 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
