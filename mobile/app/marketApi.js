@@ -63,6 +63,8 @@ export async function createListing({ photoUri, title, price, description, conta
   formData.append('description', description);
   formData.append('contact_info', contactInfo);
   formData.append('category', category && category !== 'All' ? category : 'Other');
+  formData.append('is_obo', isObo ? 'true' : 'false');
+  formData.append('accepts_trades', acceptsTrades ? 'true' : 'false');
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60000);
