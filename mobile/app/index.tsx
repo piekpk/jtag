@@ -19,6 +19,10 @@ import { useAuthRequest, exchangeCodeAsync } from 'expo-auth-session';
 import { showAlert } from './themedAlert.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
+// Inline hCaptcha loader, bundled with @hcaptcha/react-native-hcaptcha:
+// it loads api.js the same way the library does. The page below only
+// ever renders the checkbox — it never executes it.
+import hCaptchaLoaderInlineScript from '@hcaptcha/loader/inline';
 import { API_URL } from './config.js';
 import { saveSession } from './auth.js';
 import {
@@ -38,6 +42,26 @@ import {
 } from './xConfig.js';
 
 WebBrowser.maybeCompleteAuthSession();
+
+// Copied verbatim from @hcaptcha/react-native-hcaptcha (Hcaptcha.js):
+// the library injects this into its WebView on every load. It redefines
+// ReactNativeWebView.postMessage so its toString() looks like a plain
+// native function, hiding the React Native bridge from hCaptcha's
+// scripts. Without it the widget can refuse to paint — a blank box
+// with no error callback.
+const patchPostMessageJsCode = `(${String(function () {
+  var originalPostMessage = window.ReactNativeWebView.postMessage;
+  var patchedPostMessage = function (message, targetOrigin, transfer) {
+    originalPostMessage(message, targetOrigin, transfer);
+  };
+  patchedPostMessage.toString = function () {
+    return String(Object.hasOwnProperty).replace(
+      'hasOwnProperty',
+      'postMessage'
+    );
+  };
+  window.ReactNativeWebView.postMessage = patchedPostMessage;
+})})();`;
 
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
@@ -239,23 +263,31 @@ export default function LoginScreen() {
     }
   };
 
-  // hCaptcha checkbox, rendered directly in a WebView. The
-  // @hcaptcha/react-native-hcaptcha Hcaptcha component cannot do a
-  // tap-to-verify checkbox: without `prewarm` it executes (and solves
-  // itself) as soon as the widget loads, and with `prewarm` it silently
-  // drops the token when the user taps the checkbox — its
-  // executeRequested flag is only set by execute(), which the app never
-  // calls for a checkbox. Rendering the checkbox ourselves only ever
-  // renders it: nothing executes until the user taps the box, and the
-  // token is posted straight back.
-  // Loading uses the hCaptcha API's own ready signal (?onload= callback
-  // with render=explicit — the same pattern @hcaptcha/loader uses, and
-  // the one that rendered on this device with the library build). The
-  // previous polling version left a silent blank box when the widget
-  // failed to paint, so this page also shows a loading line while it
-  // waits, and checks after render that the widget actually produced
-  // an iframe — if the container is still empty the render failed
-  // silently and the app is told, instead of a blank box.
+  // hCaptcha checkbox, rendered directly in a WebView.
+  //
+  // Why not the @hcaptcha/react-native-hcaptcha <Hcaptcha> component?
+  // Its source — 4.1.0, the version installed here, and 5.0.0 — always
+  // calls hcaptcha.execute() as soon as the widget loads; with prewarm
+  // it renders the checkbox but silently drops the token when the user
+  // taps it (its executeRequested flag is only set by execute(), which
+  // the app never calls for a checkbox). No prop makes it a plain
+  // tap-the-checkbox widget, so it cannot do what this login screen
+  // needs. Rendering the checkbox ourselves only ever renders it:
+  // nothing executes until the user taps the box, and the token is
+  // posted straight back.
+  //
+  // Loading uses @hcaptcha/loader — the same loader the library itself
+  // uses, and the path that rendered the widget on this device. Two
+  // differences from the previous hand-rolled <script> tag that showed
+  // a blank box: it loads api.js from https://hcaptcha.com/1/api.js
+  // (not js.hcaptcha.com) with the library's
+  // host=<sitekey>.react-native.hcaptcha.com, retries twice on
+  // failure, and reports a load failure instead of hanging. The
+  // WebView also gets the library's postMessage patch (see top of
+  // file). The page still shows a loading line while it waits, and
+  // checks after render that the widget actually produced an iframe —
+  // if the container is still empty the render failed silently and
+  // the app is told, instead of a blank box.
   const buildCaptchaHtml = (siteKey) => `<!DOCTYPE html>
 <html>
 <head>
@@ -263,7 +295,13 @@ export default function LoginScreen() {
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>html,body{margin:0;padding:0;background:transparent;display:flex;flex-direction:column;justify-content:center;align-items:center;height:100%;} #loading{color:#a0a0a0;font-family:sans-serif;font-size:13px;text-align:center;}</style>
 <script>
-  window.hcaptchaOnLoad = function() {
+${hCaptchaLoaderInlineScript}
+</script>
+<script>
+  // Render-only: the widget is rendered and waits for the user to tap
+  // the checkbox. Nothing here calls hcaptcha.execute(), so the
+  // challenge can never start (or solve) itself.
+  function onCaptchaLoad() {
     try {
       hcaptcha.render('hcaptcha-container', {
         sitekey: ${JSON.stringify(siteKey)},
@@ -290,7 +328,7 @@ export default function LoginScreen() {
     } catch (e) {
       window.ReactNativeWebView.postMessage('error');
     }
-  };
+  }
   // If the API script itself never loads, fail loudly after 15s instead
   // of leaving a blank box forever.
   setTimeout(function() {
@@ -298,8 +336,18 @@ export default function LoginScreen() {
       window.ReactNativeWebView.postMessage('error');
     }
   }, 15000);
+  if (typeof window.hCaptchaLoader === 'function') {
+    window.hCaptchaLoader({
+      scriptSource: 'https://hcaptcha.com/1/api.js',
+      render: 'explicit',
+      host: ${JSON.stringify(siteKey + '.react-native.hcaptcha.com')}
+    }).then(onCaptchaLoad).catch(function() {
+      window.ReactNativeWebView.postMessage('error');
+    });
+  } else {
+    window.ReactNativeWebView.postMessage('error');
+  }
 </script>
-<script src="https://js.hcaptcha.com/1/api.js?onload=hcaptchaOnLoad&render=explicit" async defer></script>
 </head>
 <body>
 <div id="loading">Loading CAPTCHA…</div>
@@ -634,6 +682,7 @@ export default function LoginScreen() {
                   showAlert('CAPTCHA Failed', 'Could not load the CAPTCHA. Please try again.');
                 }}
                 javaScriptEnabled
+                injectedJavaScript={patchPostMessageJsCode}
                 originWhitelist={['*']}
                 mixedContentMode="always"
                 scrollEnabled={false}
