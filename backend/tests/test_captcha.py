@@ -25,6 +25,7 @@ Design:
 import json
 import os
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -209,6 +210,53 @@ def test_successful_login_resets_counter(app, db, user):
     # Assert: still no CAPTCHA gate, because the earlier failures were cleared
     assert status == 200
     assert result.access_token
+
+
+# ---------------------------------------------------------------------------
+# Recent window: only failures inside the last 15 minutes count
+# ---------------------------------------------------------------------------
+
+def _old_failures(app, db, count, email="login-user@example.com", ip="127.0.0.1", minutes_ago=30):
+    """Insert `count` failed-login rows stamped outside the recent window."""
+    old = datetime.utcnow() - timedelta(minutes=minutes_ago)
+    for _ in range(count):
+        db.add(app.FailedLoginAttempt(email=email, ip_address=ip, attempted_at=old))
+    db.commit()
+
+
+def test_old_failures_outside_window_do_not_gate_login(app, db, user):
+    # Arrange: 5 failures from 30 minutes ago (outside the 15-min window),
+    # then one fresh failure — only 1 recent failure, below the threshold
+    _old_failures(app, db, THRESHOLD)
+    _fail_logins(app, db, 1)
+    # Act: the correct password still logs in with no token
+    status, result = _login(app, db, user.email, "secret123")
+    # Assert
+    assert status == 200
+    assert result.access_token
+
+
+def test_four_old_failures_plus_four_recent_do_not_gate(app, db, user):
+    # Arrange: 4 old failures (outside the window) + 4 recent failures
+    _old_failures(app, db, THRESHOLD - 1)
+    _fail_logins(app, db, THRESHOLD - 1)
+    # Act: correct password, no token — only 4 recent failures, under threshold
+    status, result = _login(app, db, user.email, "secret123")
+    # Assert
+    assert status == 200
+    assert result.access_token
+
+
+def test_five_recent_failures_gate_even_with_old_ones_present(app, db, user):
+    # Arrange: 5 old failures outside the window, then 5 fresh ones
+    _old_failures(app, db, THRESHOLD)
+    _fail_logins(app, db, THRESHOLD)
+    # Act: correct password, no token
+    status, detail = _login(app, db, user.email, "secret123")
+    # Assert: gated — the 5 recent failures trip the threshold
+    assert status == 403
+    assert isinstance(detail, dict)
+    assert detail["captcha_required"] is True
 
 
 def test_per_ip_threshold_gates_other_accounts(app, db, user):

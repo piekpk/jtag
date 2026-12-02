@@ -247,28 +247,28 @@ export default function LoginScreen() {
   // executeRequested flag is only set by execute(), which the app never
   // calls for a checkbox. Rendering the checkbox ourselves only ever
   // renders it: nothing executes until the user taps the box, and the
-  // token is posted straight back. The WebView gets an explicit size
-  // (the normal checkbox is 303x78) because a WebView with no height
-  // renders nothing — that is why the checkbox never appeared.
-  // The page polls for the hCaptcha script and reports 'error' if it
-  // never loads, so a load failure surfaces instead of a blank box.
+  // token is posted straight back.
+  // Loading uses the hCaptcha API's own ready signal (?onload= callback
+  // with render=explicit — the same pattern @hcaptcha/loader uses, and
+  // the one that rendered on this device with the library build). The
+  // previous polling version left a silent blank box when the widget
+  // failed to paint, so this page also shows a loading line while it
+  // waits, and checks after render that the widget actually produced
+  // an iframe — if the container is still empty the render failed
+  // silently and the app is told, instead of a blank box.
   const buildCaptchaHtml = (siteKey) => `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<style>html,body{margin:0;padding:0;background:transparent;display:flex;justify-content:center;align-items:center;height:100%;}</style>
-<script src="https://js.hcaptcha.com/1/api.js" async defer></script>
+<style>html,body{margin:0;padding:0;background:transparent;display:flex;flex-direction:column;justify-content:center;align-items:center;height:100%;} #loading{color:#a0a0a0;font-family:sans-serif;font-size:13px;text-align:center;}</style>
 <script>
-var hcaptchaTries = 0;
-var hcaptchaTimer = setInterval(function() {
-  if (window.hcaptcha && window.hcaptcha.render) {
-    clearInterval(hcaptchaTimer);
+  window.hcaptchaOnLoad = function() {
     try {
       hcaptcha.render('hcaptcha-container', {
         sitekey: ${JSON.stringify(siteKey)},
         size: 'normal',
-        theme: 'dark',
+        theme: 'light',
         callback: function(token) { window.ReactNativeWebView.postMessage(token); },
         'expired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
         'chalexpired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
@@ -276,17 +276,33 @@ var hcaptchaTimer = setInterval(function() {
         'open-callback': function() { window.ReactNativeWebView.postMessage('open'); },
         'close-callback': function() { window.ReactNativeWebView.postMessage('challenge-closed'); }
       });
+      var loading = document.getElementById('loading');
+      if (loading) loading.style.display = 'none';
+      // The render call can fail silently (e.g. a bad site key) and leave
+      // an empty container with no error callback. If there is still no
+      // widget iframe a few seconds later, say so instead of a blank box.
+      setTimeout(function() {
+        var container = document.getElementById('hcaptcha-container');
+        if (container && !container.querySelector('iframe')) {
+          window.ReactNativeWebView.postMessage('render-empty');
+        }
+      }, 4000);
     } catch (e) {
       window.ReactNativeWebView.postMessage('error');
     }
-  } else if (++hcaptchaTries > 200) {
-    clearInterval(hcaptchaTimer);
-    window.ReactNativeWebView.postMessage('error');
-  }
-}, 100);
+  };
+  // If the API script itself never loads, fail loudly after 15s instead
+  // of leaving a blank box forever.
+  setTimeout(function() {
+    if (!window.hcaptcha) {
+      window.ReactNativeWebView.postMessage('error');
+    }
+  }, 15000);
 </script>
+<script src="https://js.hcaptcha.com/1/api.js?onload=hcaptchaOnLoad&render=explicit" async defer></script>
 </head>
 <body>
+<div id="loading">Loading CAPTCHA…</div>
 <div id="hcaptcha-container"></div>
 </body>
 </html>`;
@@ -295,7 +311,8 @@ var hcaptchaTimer = setInterval(function() {
   // the user taps the checkbox and passes, or one of the lifecycle
   // words: 'open' (the challenge opened), 'challenge-closed'/'cancel'
   // (the user dismissed it), 'expired' (the token went stale before it
-  // was used), 'error' (the widget failed to load). A token is a long
+  // was used), 'error' (the widget failed to load), 'render-empty'
+  // (the widget rendered nothing). A token is a long
   // string, so anything over 30 chars that is not a lifecycle word is
   // treated as a token and sent straight back to the backend as the
   // login's captcha_token.
@@ -316,6 +333,12 @@ var hcaptchaTimer = setInterval(function() {
       // Token went stale before it was used; reload a fresh checkbox so
       // the user can tap it again. The overlay stays open.
       setCaptchaKey((k) => k + 1);
+      return;
+    }
+    if (data === 'render-empty') {
+      setCaptchaSiteKey(null);
+      setCaptchaPending(false);
+      showAlert('CAPTCHA Failed', 'The CAPTCHA could not be displayed. Please check your connection and try again.');
       return;
     }
     if (data === 'error') {
