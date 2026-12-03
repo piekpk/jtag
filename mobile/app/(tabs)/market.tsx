@@ -193,6 +193,16 @@ export default function MarketScreen() {
     }
   };
 
+  const openSellerRig = (l) => {
+    if (!l.seller_has_rig) return;
+    if (l.seller_rig_private) {
+      showAlert('Private profile', 'This rig profile is private');
+      return;
+    }
+    setSelected(null);
+    router.push(`/rig/${l.user_id}`);
+  };
+
   const renderCard = (l) => {
     const isMine = myUserId && String(l.user_id) === String(myUserId);
     return (
@@ -317,6 +327,13 @@ export default function MarketScreen() {
                     <Text style={styles.detailTitle}>{selected.title}</Text>
                     <Text style={styles.price}>{formatPrice(selected.price)}</Text>
                   </View>
+                  {selected.seller_has_rig ? (
+                    <Text style={styles.sellerLink} onPress={() => openSellerRig(selected)}>
+                      {selected.seller_name}
+                    </Text>
+                  ) : (
+                    <Text style={styles.meta}>{selected.seller_name}</Text>
+                  )}
                   <Text style={styles.meta}>
                     {selected.seller_name} · {timeAgo(selected.created_at)} · {selected.category}
                     {selected.is_sold ? ' · SOLD' : ''}
@@ -457,6 +474,7 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  sellerLink: { fontSize: 14, fontWeight: '600', color: '#d4af37', textDecorationLine: 'underline', marginTop: 2 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
