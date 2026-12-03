@@ -161,3 +161,9 @@ def test_admin_queue_shows_reports(client, user_a, user_b):
     assert entry["report_count"] == 1
     assert entry["reports"][0]["reason"] == "Scam"
     assert entry["reports"][0]["note"] == "Stolen photos"
+
+def test_report_own_listing_400(client, user_a):
+    _a_id, a_headers = user_a
+    created = _create_listing(client, a_headers, title="My own winch")
+    r = _report(client, a_headers, created.json()["id"])
+    assert r.status_code == 400
