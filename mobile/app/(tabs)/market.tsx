@@ -335,7 +335,7 @@ export default function MarketScreen() {
                     <Text style={styles.meta}>{selected.seller_name}</Text>
                   )}
                   <Text style={styles.meta}>
-                    {selected.seller_name} · {timeAgo(selected.created_at)} · {selected.category}
+                    {timeAgo(selected.created_at)} · {selected.category}
                     {selected.is_sold ? ' · SOLD' : ''}
                   </Text>
                   <Text style={styles.detailDesc}>{selected.description}</Text>
