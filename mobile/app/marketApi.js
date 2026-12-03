@@ -39,12 +39,14 @@ async function reqJson(path, options = {}) {
   }
 }
 
-export function listMarketplace({ q = '', category = 'All', includeSold = false, sellerId = null, limit = 50, offset = 0 } = {}) {
+export function listMarketplace({ q = '', category = 'All', includeSold = false, sellerId = null, lat = null, lng = null, radiusMiles = null, limit = 50, offset = 0 } = {}) {
   const params = new URLSearchParams({
     q, category, limit: String(limit), offset: String(offset),
   });
   if (includeSold) params.set('include_sold', 'true');
   if (sellerId) params.set('seller_id', String(sellerId));
+  if (lat != null && lng != null) { params.set('lat', String(lat)); params.set('lng', String(lng)); }
+  if (radiusMiles != null) params.set('radius_miles', String(radiusMiles));
   return reqJson(`/marketplace?${params.toString()}`);
 }
 
