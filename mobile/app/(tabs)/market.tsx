@@ -8,8 +8,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
-  listMarketplace, createListing, deleteListing, markListingSold, getListing,
-  photoUrl, MARKET_CATEGORIES,
+  listMarketplace, createListing, deleteListing, markListingSold, getListing, 
+  getPriceHistory, photoUrl, MARKET_CATEGORIES, 
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -46,6 +46,7 @@ export default function MarketScreen() {
   const [category, setCategory] = useState('All');
   const [myUserId, setMyUserId] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [priceHistory, setPriceHistory] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [loadError, setLoadError] = useState(null);
@@ -115,6 +116,15 @@ export default function MarketScreen() {
       setRefreshing(false);
     }
   }, [debouncedQ, category]);
+
+  useEffect(() => {
+    if (!showCreate) return;
+    let cancelled = false;
+    getPriceHistory(cCategory)
+      .then((h) => { if (!cancelled) setPriceHistory(h); })
+      .catch(() => { if (!cancelled) setPriceHistory(null); });
+    return () => { cancelled = true; };
+  }, [showCreate, cCategory]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
@@ -384,6 +394,11 @@ export default function MarketScreen() {
               <Text style={styles.flabel}>Price</Text>
               <TextInput style={styles.field} placeholder="$ 0" placeholderTextColor="#8e8e93"
                 value={cPrice} onChangeText={setCPrice} keyboardType="decimal-pad" />
+              {priceHistory && (priceHistory.enough_data ? (
+                <Text style={styles.priceHint}>Recent sales in {cCategory}: median {formatPrice(priceHistory.median)} · range {formatPrice(priceHistory.min)}–{formatPrice(priceHistory.max)} ({priceHistory.count} sold in the last 90 days)</Text>
+              ) : (
+                <Text style={styles.priceHint}>Not enough data yet</Text>
+              ))}
               <Text style={styles.flabel}>Category</Text>
               <View style={styles.catWrap}>
                 {MARKET_CATEGORIES.filter((c) => c !== 'All').map((c) => (
@@ -457,6 +472,7 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  priceHint: { color: '#8e8e93', fontSize: 12, marginHorizontal: 18, marginTop: 6 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
