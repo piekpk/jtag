@@ -50,7 +50,7 @@ export function listMarketplace({ q = '', category = 'All', includeSold = false,
 
 export const getListing = (id) => reqJson(`/marketplace/${id}`);
 
-export async function createListing({ photoUri, title, price, description, contactInfo, category }) {
+export async function createListing({ photoUri, title, price, description, contactInfo, categor, isObo, acceptsTrades }) {
   const filename = (photoUri.split('/').pop() || 'photo.jpg').split('?')[0];
   const match = /\.(\w+)$/.exec(filename);
   const type = match ? `image/${match[1].toLowerCase()}` : 'image/jpeg';
