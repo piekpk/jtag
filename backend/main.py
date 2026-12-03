@@ -886,13 +886,32 @@ def search_users(q: str, db: Session = Depends(get_db), current_user: User = Dep
     return results
 
 # --- Chat & Reaction Endpoints ---
+def _dm_channel(user_a_id, user_b_id):
+    low, high = sorted([int(user_a_id), int(user_b_id)])
+    return f"dm:{low}:{high}"
+
+
+def _is_dm_channel(channel, user_id):
+    if not channel.startswith("dm:"):
+        return False
+    parts = channel.split(":")
+    if len(parts) != 3:
+        return False
+    try:
+        low, high = int(parts[1]), int(parts[2])
+    except ValueError:
+        return False
+    return low < high and user_id in (low, high)
+
 @app.get("/chat")
 def get_chat_messages(channel: str = "global", lat: float = None, lng: float = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     channel = (channel or "global").strip() or "global"
-    if channel not in ("global", "local") and not channel.startswith(jtapbot.BOT_DM_PREFIX):
+    if channel not in ("global", "local") and not channel.startswith(jtapbot.BOT_DM_PREFIX) and not channel.startswith("dm:"):
         raise HTTPException(status_code=400, detail="Unknown chat channel")
     if channel.startswith(jtapbot.BOT_DM_PREFIX) and not jtapbot.is_bot_dm(channel, current_user.id):
         raise HTTPException(status_code=403, detail="Not your bot chat")
+    if channel.startswith("dm:") and not _is_dm_channel(channel, current_user.id):
+        raise HTTPException(status_code=403, detail="Not your conversation")
     conn = get_raw_db()
     cursor = conn.cursor()
     
@@ -987,6 +1006,8 @@ def post_chat_message(chat: ChatMessageCreate, db: Session = Depends(get_db), cu
         _require_clean(chat.message)
     if channel.startswith(jtapbot.BOT_DM_PREFIX) and not jtapbot.is_bot_dm(channel, current_user.id):
         raise HTTPException(status_code=403, detail="Not your bot chat")
+    if channel.startswith("dm:") and not _is_dm_channel(channel, current_user.id):
+        raise HTTPException(status_code=403, detail="Not your conversation")
     conn = get_raw_db()
     cursor = conn.cursor()
     
