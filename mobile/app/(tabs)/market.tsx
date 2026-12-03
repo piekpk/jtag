@@ -298,7 +298,7 @@ export default function MarketScreen() {
           <Text style={[styles.chipText, radius === null && styles.chipTextOn]}>Any distance</Text>
         </TouchableOpacity>
         {RADIUS_OPTIONS.map((r) => (
-          <TouchableOpacity key={r} style={[styles.chip, radius === r && styles.chipOn]}
+          <TouchableOpacity key={r} disabled={locDenied} style={[styles.chip, radius === r && styles.chipOn]}
             onPress={() => setRadius(r)}>
             <Text style={[styles.chipText, radius === r && styles.chipTextOn]}>{r} mi</Text>
           </TouchableOpacity>
@@ -320,7 +320,7 @@ export default function MarketScreen() {
             tintColor="#d4af37" colors={['#d4af37']} />}>
           {listings.length === 0 ? (
             <Text style={styles.empty}>
-              {radius != null
+              {radius != null && buyerLoc
                 ? `No listings within ${radius} miles. Try widening your search.`
                 : debouncedQ || category !== 'All'
                   ? 'No listings match your search.'
