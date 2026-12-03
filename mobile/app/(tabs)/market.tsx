@@ -6,10 +6,11 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Notifications from 'expo-notifications';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, deleteListing, markListingSold, getListing,
-  photoUrl, MARKET_CATEGORIES,
+  photoUrl, MARKET_CATEGORIES, listSavedSearches, saveSearch, deleteSavedSearch,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -46,6 +47,8 @@ export default function MarketScreen() {
   const [category, setCategory] = useState('All');
   const [myUserId, setMyUserId] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [savedSearches, setSavedSearches] = useState([]);
+  const [showSaved, setShowSaved] = useState(false);  
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [loadError, setLoadError] = useState(null);
@@ -115,6 +118,15 @@ export default function MarketScreen() {
       setRefreshing(false);
     }
   }, [debouncedQ, category]);
+
+  const loadSaved = useCallback(async () => {
+    try {
+      const data = await listSavedSearches();
+      setSavedSearches(data.saved_searches || []);
+    } catch (e) { /* saved searches are optional UI */ }
+  }, []);
+  
+  useEffect(() => { if (myUserId) loadSaved(); }, [myUserId, loadSaved]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
@@ -193,6 +205,30 @@ export default function MarketScreen() {
     }
   };
 
+  const handleSaveSearch = async () => {
+    try {
+      await saveSearch(debouncedQ.trim(), category);
+      loadSaved();
+      const { status } = await Notifications.getPermissionsAsync();
+      if (status !== 'granted') {
+        showAlert('Saved search', 'Push notifications are disabled — enable them in Settings to receive alerts');
+      } else {
+        showAlert('Saved search', "Saved. We'll alert you when a match is posted.");
+      }
+    } catch (e) {
+      showAlert('Save search', e.message);
+    }
+  };
+  
+  const handleDeleteSaved = async (id) => {
+    try {
+      await deleteSavedSearch(id);
+      loadSaved();
+    } catch (e) {
+      showAlert('Saved searches', e.message);
+    }
+  };
+
   const renderCard = (l) => {
     const isMine = myUserId && String(l.user_id) === String(myUserId);
     return (
@@ -263,6 +299,22 @@ export default function MarketScreen() {
           returnKeyType="search"
         />
       </View>
+      <View style={styles.savedRow}>
+        <TouchableOpacity style={styles.saveSearchBtn} onPress={handleSaveSearch}>
+          <Text style={styles.saveSearchText}>Save this search</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => setShowSaved(!showSaved)}>
+          <Text style={styles.savedToggle}>{`Saved searches (${savedSearches.length})`}</Text>
+        </TouchableOpacity>
+      </View>
+      {showSaved && savedSearches.map((s) => (
+        <View key={s.id} style={styles.savedItem}>
+          <Text style={styles.savedItemText}>{`${s.query || 'Any keywords'} · ${s.category}`}</Text>
+          <TouchableOpacity onPress={() => handleDeleteSaved(s.id)}>
+            <Text style={styles.savedDelete}>Delete</Text>
+          </TouchableOpacity>
+        </View>
+      ))}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}
         contentContainerStyle={styles.chips}>
         {MARKET_CATEGORIES.map((c) => (
@@ -457,6 +509,13 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  savedRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 18, marginTop: 10 },
+  saveSearchBtn: { backgroundColor: '#d4af37', borderRadius: 10, paddingVertical: 9, paddingHorizontal: 14 },
+  saveSearchText: { color: '#121212', fontWeight: '700', fontSize: 13 },
+  savedToggle: { color: '#d4af37', fontWeight: '700', fontSize: 13 },
+  savedItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 18, marginTop: 8, backgroundColor: '#1e1e1e', borderRadius: 10, padding: 12 },
+  savedItemText: { color: '#eee', fontSize: 13, flex: 1 },
+  savedDelete: { color: '#ff8a8a', fontWeight: '700', fontSize: 13 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
