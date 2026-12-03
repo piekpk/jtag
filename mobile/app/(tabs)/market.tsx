@@ -247,11 +247,13 @@ export default function MarketScreen() {
         {l.is_sold && (
           <View style={styles.soldBanner}><Text style={styles.soldText}>SOLD</Text></View>
         )}
-        <TouchableOpacity style={styles.heartBtn} onPress={() => toggleFavorite(l)}>
-          <Text style={[styles.heartText, favIds.includes(l.id) && styles.heartTextOn]}>
-            {favIds.includes(l.id) ? '♥' : '♡'}
-          </Text>
-        </TouchableOpacity>
+        {!isMine && (
+          <TouchableOpacity style={styles.heartBtn} onPress={() => toggleFavorite(l)}>
+            <Text style={[styles.heartText, favIds.includes(l.id) && styles.heartTextOn]}>
+              {favIds.includes(l.id) ? '♥' : '♡'}
+            </Text>
+          </TouchableOpacity>
+        )}
         <View style={styles.cbody}>
           <View style={styles.row1}>
             <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
