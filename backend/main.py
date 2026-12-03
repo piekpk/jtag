@@ -2426,6 +2426,8 @@ def cancel_trade(trade_id: int, db: Session = Depends(get_db),
 
 # --- Marketplace ---
 def _listing_dict(db: Session, l: MarketListing) -> dict:
+    seller = db.query(User).filter(User.id == l.user_id).first()
+    settings = (seller.settings or {}) if seller else {}
     return {
         "id": l.id, "user_id": l.user_id,
         "seller_name": _owner_name(db, l.user_id),
@@ -2433,6 +2435,8 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "description": l.description, "contact_info": l.contact_info,
         "category": l.category, "is_sold": l.is_sold,
         "created_at": l.created_at.isoformat() if l.created_at else None,
+        "seller_has_rig": bool(settings.get("vehicleTitle")),
+        "seller_rig_private": settings.get("discoverable") is False,
     }
 
 
