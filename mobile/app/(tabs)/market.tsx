@@ -193,6 +193,18 @@ export default function MarketScreen() {
     }
   };
 
+  const messageSeller = (l) => {
+    setSelected(null);
+    router.push({
+      pathname: '/(tabs)/chat',
+      params: {
+        dmUserId: String(l.user_id),
+        dmName: l.seller_name || 'Seller',
+        draft: `Hi, is "${l.title}" still available?`,
+      },
+    });
+  };
+
   const renderCard = (l) => {
     const isMine = myUserId && String(l.user_id) === String(myUserId);
     return (
@@ -324,6 +336,11 @@ export default function MarketScreen() {
                   <Text style={styles.detailDesc}>{selected.description}</Text>
                   <Text style={styles.contactLabel}>CONTACT</Text>
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
+                  {!isMineSelected && (
+                    <TouchableOpacity style={styles.messageBtn} onPress={() => messageSeller(selected)}>
+                      <Text style={styles.messageBtnText}>Message Seller</Text>
+                    </TouchableOpacity>
+                  )}
                   {isMineSelected && (
                     <View style={styles.ownerBtns}>
                       <TouchableOpacity style={styles.soldBtn} onPress={() => handleToggleSold(selected)}>
@@ -457,6 +474,8 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  messageBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
+  messageBtnText: { color: '#121212', fontWeight: '700', fontSize: 14 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
