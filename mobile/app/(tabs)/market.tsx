@@ -203,11 +203,15 @@ export default function MarketScreen() {
     try {
       await reportListing(selected.id, reportReason, reportNote.trim());
       setShowReport(false);
+      setSelected(null);
+      load();
       showAlert('Report submitted', "Thanks - we'll review this listing");
     } catch (e) {
       setShowReport(false);
-      showAlert('Report', e.message.includes('already reported')
-        ? "You've already reported this listing" : e.message);
+      let msg = e.message;
+      try { const j = JSON.parse(msg); if (j.detail) msg = j.detail; } catch (_) {}
+      showAlert('Report', msg.includes('already reported')
+        ? "You've already reported this listing" : msg);
     } finally {
       setReporting(false);
     }
