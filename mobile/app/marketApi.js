@@ -45,6 +45,7 @@ export function listMarketplace({ q = '', category = 'All', includeSold = false,
   });
   if (includeSold) params.set('include_sold', 'true');
   if (sellerId) params.set('seller_id', String(sellerId));
+  if (lat != null && lng != null) { params.set('lat', String(lat)); params.set('lng', String(lng)); }
   return reqJson(`/marketplace?${params.toString()}`);
 }
 
