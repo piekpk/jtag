@@ -2609,6 +2609,8 @@ def update_listing_price(listing_id: int, payload: PriceUpdate,
                          db: Session = Depends(get_db),
                          current_user: User = Depends(get_current_user)):
     l = _listing_or_403(db, listing_id, current_user)
+    if l.is_sold:
+        raise HTTPException(status_code=400, detail="Sold listings can't be repriced")
     if payload.price < 0:
         raise HTTPException(status_code=400, detail="Price cannot be negative")
     new_price = payload.price
