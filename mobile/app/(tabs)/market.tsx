@@ -210,7 +210,7 @@ export default function MarketScreen() {
             <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
             <Text style={styles.price}>{formatPrice(l.price)}</Text>
           </View>
-          <Text style={styles.meta}>{l.seller_name} · {timeAgo(l.created_at)}</Text>
+          <Text style={styles.meta}>{l.seller_name}{l.seller_verified && <Text style={styles.verifiedBadge}> ✓ Verified</Text>} · {timeAgo(l.created_at)}</Text>
           <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
           <View style={styles.sellerRow}>
             <View style={styles.avatar}>
@@ -318,7 +318,7 @@ export default function MarketScreen() {
                     <Text style={styles.price}>{formatPrice(selected.price)}</Text>
                   </View>
                   <Text style={styles.meta}>
-                    {selected.seller_name} · {timeAgo(selected.created_at)} · {selected.category}
+                    {selected.seller_name}{selected.seller_verified && <Text style={styles.verifiedBadge}> ✓ Verified</Text>} · {timeAgo(selected.created_at)} · {selected.category}
                     {selected.is_sold ? ' · SOLD' : ''}
                   </Text>
                   <Text style={styles.detailDesc}>{selected.description}</Text>
@@ -457,6 +457,7 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  verifiedBadge: { color: '#d4af37', fontWeight: '700' },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },

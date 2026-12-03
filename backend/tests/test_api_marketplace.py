@@ -21,6 +21,37 @@ def _create_listing(client, headers, title="Used winch"):
         headers=headers,
     )
 
+def _age_user(user_id, days):
+    from datetime import datetime, timedelta
+    from main import SessionLocal
+    from models import User
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.id == user_id).first()
+        u.created_at = datetime.utcnow() - timedelta(days=days)
+        db.commit()
+    finally:
+        db.close()
+
+
+def _set_banned(user_id, banned=True):
+    from main import SessionLocal
+    from models import User
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.id == user_id).first()
+        u.is_banned = banned
+        db.commit()
+    finally:
+        db.close()
+
+
+def _sell_one(client, headers, title="Sold winch"):
+    created = _create_listing(client, headers, title=title)
+    listing_id = created.json()["id"]
+    r = client.post(f"/marketplace/{listing_id}/sold", headers=headers)
+    assert r.status_code == 200, r.text
+    return listing_id
 
 def test_create_listing_success(client, user_a):
     a_id, a_headers = user_a
@@ -76,3 +107,44 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     listing_id = created.json()["id"]
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
+
+def test_verified_seller_badge_shows(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    b_id, b_headers = user_b
+    _age_user(b_id, 100)
+    _sell_one(client, b_headers)
+    created = _create_listing(client, b_headers, title="Verified winch")
+    assert created.json()["seller_verified"] is True
+    feed = client.get("/marketplace", headers=a_headers)
+    row = [x for x in feed.json()["listings"] if x["id"] == created.json()["id"]][0]
+    assert row["seller_verified"] is True
+
+
+def test_young_seller_no_badge(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    b_id, b_headers = user_b
+    _age_user(b_id, 10)
+    _sell_one(client, b_headers)
+    created = _create_listing(client, b_headers, title="Young seller winch")
+    assert created.json()["seller_verified"] is False
+
+
+def test_old_seller_without_sale_no_badge(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    b_id, b_headers = user_b
+    _age_user(b_id, 100)
+    created = _create_listing(client, b_headers, title="Unsold winch")
+    assert created.json()["seller_verified"] is False
+
+
+def test_banned_seller_loses_badge(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    b_id, b_headers = user_b
+    _age_user(b_id, 100)
+    _sell_one(client, b_headers)
+    created = _create_listing(client, b_headers, title="Flagged winch")
+    assert created.json()["seller_verified"] is True
+    _set_banned(b_id, True)
+    r = client.get(f"/marketplace/{created.json()['id']}", headers=a_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["seller_verified"] is False
