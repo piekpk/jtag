@@ -21,6 +21,14 @@ def _create_listing(client, headers, title="Used winch"):
         headers=headers,
     )
 
+def _favorite(client, headers, listing_id):
+    return client.post(f"/marketplace/{listing_id}/favorite", headers=headers)
+
+
+def _watchlist(client, headers):
+    r = client.get("/marketplace/favorites", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()["listings"]
 
 def test_create_listing_success(client, user_a):
     a_id, a_headers = user_a
@@ -76,3 +84,53 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     listing_id = created.json()["id"]
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
+
+def test_favorite_appears_in_watchlist(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, b_headers, title="Watched winch")
+    listing_id = created.json()["id"]
+    r = _favorite(client, a_headers, listing_id)
+    assert r.status_code == 200, r.text
+    assert [x["id"] for x in _watchlist(client, a_headers)] == [listing_id]
+    assert _watchlist(client, b_headers) == []
+
+
+def test_favorite_twice_still_one_entry(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, b_headers, title="Double-tapped winch")
+    listing_id = created.json()["id"]
+    assert _favorite(client, a_headers, listing_id).status_code == 200
+    assert _favorite(client, a_headers, listing_id).status_code == 200
+    assert [x["id"] for x in _watchlist(client, a_headers)] == [listing_id]
+
+
+def test_unfavorite_removes_from_watchlist(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, b_headers, title="Removed winch")
+    listing_id = created.json()["id"]
+    _favorite(client, a_headers, listing_id)
+    d = client.delete(f"/marketplace/{listing_id}/favorite", headers=a_headers)
+    assert d.status_code == 200, d.text
+    assert _watchlist(client, a_headers) == []
+
+
+def test_favorite_missing_listing_404(client, user_a):
+    _a_id, a_headers = user_a
+    r = _favorite(client, a_headers, 999999)
+    assert r.status_code == 404
+
+
+def test_sold_listing_stays_in_watchlist(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_listing(client, b_headers, title="Soon sold winch")
+    listing_id = created.json()["id"]
+    _favorite(client, a_headers, listing_id)
+    sold = client.post(f"/marketplace/{listing_id}/sold", headers=b_headers)
+    assert sold.status_code == 200, sold.text
+    watch = _watchlist(client, a_headers)
+    assert [x["id"] for x in watch] == [listing_id]
+    assert watch[0]["is_sold"] is True
