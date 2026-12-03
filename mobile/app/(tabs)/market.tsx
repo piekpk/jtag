@@ -6,6 +6,7 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Location from 'expo-location';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, deleteListing, markListingSold, getListing,
@@ -49,6 +50,19 @@ export default function MarketScreen() {
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const [buyerLoc, setBuyerLoc] = useState(null);
+  const [locDenied, setLocDenied] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') { setLocDenied(true); return; }
+        const pos = await Location.getCurrentPositionAsync({});
+        setBuyerLoc({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      } catch (e) { setLocDenied(true); }
+    })();
+  }, []);
   const [headerIdx, setHeaderIdx] = useState(0);
   const headerFade = useRef(new Animated.Value(1)).current;
 
@@ -106,7 +120,7 @@ export default function MarketScreen() {
   const load = useCallback(async () => {
     try {
       setLoadError(null);
-      const data = await listMarketplace({ q: debouncedQ, category });
+      const data = await listMarketplace({ q: debouncedQ, category, lat: buyerLoc?.lat, lng: buyerLoc?.lng });
       setListings(data.listings || []);
     } catch (e) {
       setLoadError(e.message || 'Could not load marketplace.');
@@ -193,6 +207,13 @@ export default function MarketScreen() {
     }
   };
 
+  const distanceLabel = (l) => {
+    if (locDenied) return null;
+    if (l.location_hidden) return 'Location hidden';
+    if (l.distance_miles != null) return l.distance_miles < 1 ? '<1 mi away' : `${Math.round(l.distance_miles)} mi away`;
+    return null;
+  };
+
   const renderCard = (l) => {
     const isMine = myUserId && String(l.user_id) === String(myUserId);
     return (
@@ -211,6 +232,7 @@ export default function MarketScreen() {
             <Text style={styles.price}>{formatPrice(l.price)}</Text>
           </View>
           <Text style={styles.meta}>{l.seller_name} · {timeAgo(l.created_at)}</Text>
+          {distanceLabel(l) && <Text style={styles.distText}>{distanceLabel(l)}</Text>}
           <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
           <View style={styles.sellerRow}>
             <View style={styles.avatar}>
@@ -272,6 +294,8 @@ export default function MarketScreen() {
           </TouchableOpacity>
         ))}
       </ScrollView>
+
+      {locDenied && <Text style={styles.locPrompt}>Enable location to see distances</Text>}
 
       {loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
@@ -457,6 +481,8 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  distText: { fontSize: 12, color: '#6b7280', marginTop: 2 },
+  locPrompt: { fontSize: 13, color: '#6b7280', textAlign: 'center', marginVertical: 10 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
