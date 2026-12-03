@@ -993,7 +993,7 @@ def post_chat_message(chat: ChatMessageCreate, db: Session = Depends(get_db), cu
     if chat.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Cannot post as another user")
     channel = (chat.channel or "global").strip() or "global"
-    if channel not in ("global", "local") and not channel.startswith(jtapbot.BOT_DM_PREFIX):
+    if channel not in ("global", "local") and not channel.startswith(jtapbot.BOT_DM_PREFIX) and not channel.startswith("dm:"):
         raise HTTPException(status_code=400, detail="Unknown chat channel")
     if len(chat.message) > 254:
         raise HTTPException(status_code=400, detail="Messages must be 254 characters or fewer.")
