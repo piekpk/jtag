@@ -162,6 +162,15 @@ class MarketListing(Base):
     is_sold = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
+class SavedSearch(Base):
+    __tablename__ = "saved_searches"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    query = Column(String(200), nullable=False, default="")
+    category = Column(String(60), nullable=False, default="All")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
 class Notification(Base):
     """In-app notification inbox entries (ducked, etc.). Push mirrors via Expo."""
     __tablename__ = "notifications"
