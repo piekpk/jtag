@@ -2554,7 +2554,7 @@ def mark_listing_sold(listing_id: int, sold: bool = True,
 
 class ListingReportCreate(BaseModel):
     reason: str
-    note: str = None
+    note: str | None = None
 
 
 @app.post("/marketplace/{listing_id}/report")
