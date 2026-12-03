@@ -107,7 +107,7 @@ def test_listing_flags_seller_with_rig(client, user_a):
 
 def test_listing_flags_private_rig(client, user_a):
     a_id, a_headers = user_a
-    _set_seller_settings(a_id, {"vehicleTitle": "Trail Boss", "discoverable": False})
+    _set_seller_settings(a_id, {"vehicleTitle": "Trail Boss", "private": True})
     created = _create_listing(client, a_headers, title="Private rig winch")
     assert created.status_code == 200, created.text
     assert created.json()["seller_has_rig"] is True
