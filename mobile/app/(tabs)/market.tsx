@@ -6,6 +6,7 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Location from 'expo-location'
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, deleteListing, markListingSold, getListing,
@@ -19,6 +20,7 @@ const MARKET_HEADERS = [
   require('../../assets/market-headers/market-tailgate.webp'),
 ];
 const MARKET_HEADER_KEY = 'jtap_market_header_idx';
+const RADIUS_OPTIONS = [5, 10, 25, 50];
 
 function timeAgo(iso) {
   if (!iso) return '';
@@ -44,11 +46,26 @@ export default function MarketScreen() {
   const [query, setQuery] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [category, setCategory] = useState('All');
+  const [radius, setRadius] = useState(null);
   const [myUserId, setMyUserId] = useState(null);
   const [selected, setSelected] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [loadError, setLoadError] = useState(null);
+  const [buyerLoc, setBuyerLoc] = useState(null);
+  const [locDenied, setLocDenied] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') { setLocDenied(true); return; }
+        const pos = await Location.getCurrentPositionAsync({});
+        setBuyerLoc({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      } catch (e) { setLocDenied(true); }
+    })();
+  }, []);
+
   const [headerIdx, setHeaderIdx] = useState(0);
   const headerFade = useRef(new Animated.Value(1)).current;
 
@@ -106,7 +123,7 @@ export default function MarketScreen() {
   const load = useCallback(async () => {
     try {
       setLoadError(null);
-      const data = await listMarketplace({ q: debouncedQ, category });
+      const data = await listMarketplace({ q: debouncedQ, category, lat: buyerLoc?.lat, lng: buyerLoc?.lng, radiusMiles: buyerLoc ? radius : null });
       setListings(data.listings || []);
     } catch (e) {
       setLoadError(e.message || 'Could not load marketplace.');
