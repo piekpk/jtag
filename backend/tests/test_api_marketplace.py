@@ -21,6 +21,15 @@ def _create_listing(client, headers, title="Used winch"):
         headers=headers,
     )
 
+def _save_search(client, headers, query="winch", category="All"):
+    return client.post("/marketplace/saved-searches",
+                       json={"query": query, "category": category}, headers=headers)
+
+
+def _notifications(client, headers):
+    r = client.get("/notifications", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()["notifications"]
 
 def test_create_listing_success(client, user_a):
     a_id, a_headers = user_a
@@ -76,3 +85,54 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     listing_id = created.json()["id"]
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
+
+def test_save_and_list_saved_search(client, user_a):
+    _a_id, a_headers = user_a
+    r = _save_search(client, a_headers, query="35-inch tires", category="Wheels & Tires")
+    assert r.status_code == 200, r.text
+    assert r.json()["query"] == "35-inch tires"
+    assert r.json()["category"] == "Wheels & Tires"
+    lst = client.get("/marketplace/saved-searches", headers=a_headers)
+    assert lst.status_code == 200
+    assert [s["id"] for s in lst.json()["saved_searches"]] == [r.json()["id"]]
+
+
+def test_saved_search_match_notifies_buyer(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    _save_search(client, b_headers, query="winch")
+    created = _create_listing(client, a_headers, title="Used winch")
+    notes = _notifications(client, b_headers)
+    match = [n for n in notes if n["type"] == "saved_search_match"]
+    assert len(match) == 1
+    assert match[0]["data"]["listing_id"] == created.json()["id"]
+
+
+def test_saved_search_category_mismatch_no_notification(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    _save_search(client, b_headers, query="tires", category="Wheels & Tires")
+    _create_listing(client, a_headers, title="35-inch tires")
+    notes = _notifications(client, b_headers)
+    assert [n for n in notes if n["type"] == "saved_search_match"] == []
+
+
+def test_deleted_saved_search_no_notification(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    saved = _save_search(client, b_headers, query="winch")
+    d = client.delete(f"/marketplace/saved-searches/{saved.json()['id']}", headers=b_headers)
+    assert d.status_code == 200, d.text
+    _create_listing(client, a_headers, title="Used winch")
+    notes = _notifications(client, b_headers)
+    assert [n for n in notes if n["type"] == "saved_search_match"] == []
+
+
+def test_saved_searches_are_private(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    saved = _save_search(client, a_headers, query="winch")
+    lst = client.get("/marketplace/saved-searches", headers=b_headers)
+    assert lst.json()["saved_searches"] == []
+    d = client.delete(f"/marketplace/saved-searches/{saved.json()['id']}", headers=b_headers)
+    assert d.status_code == 403
