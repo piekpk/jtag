@@ -140,3 +140,13 @@ def test_radius_filter_excludes_hidden_seller(client, user_a, user_b):
                    params={"lat": 40.0, "lng": -75.0, "radius_miles": 50})
     ids = [x["id"] for x in r.json()["listings"]]
     assert hidden.json()["id"] not in ids
+
+def test_radius_filter_excludes_seller_without_location(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    no_loc = _create_listing(client, b_headers, title="No location winch")
+    assert no_loc.status_code == 200, no_loc.text
+    r = client.get("/marketplace", headers=a_headers,
+                   params={"lat": 40.0, "lng": -75.0, "radius_miles": 50})
+    ids = [x["id"] for x in r.json()["listings"]]
+    assert no_loc.json()["id"] not in ids
