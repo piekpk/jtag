@@ -2564,6 +2564,8 @@ def report_listing(listing_id: int, report: ListingReportCreate,
     l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
     if not l:
         raise HTTPException(status_code=404, detail="Listing not found")
+    if l.user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="You can't report your own listing")
     if report.reason not in REPORT_REASONS:
         raise HTTPException(status_code=400, detail="Invalid report reason")
     existing = (db.query(ListingReport)
@@ -3188,7 +3190,7 @@ def admin_marketplace_queue(limit: int = 20, db: Session = Depends(get_db),
     """Newest marketplace listings with seller email, for quick moderation."""
     limit = max(1, min(limit, 50))
     out = []
-    for l in db.query(MarketListing).order_by(MarketListing.id.desc()).limit(limit).all():
+    for l in db.query(MarketListing).order_by(MarketListing.id.desc()).all():
         d = _listing_dict(db, l)
         seller = db.query(User).filter(User.id == l.user_id).first()
         d["seller_email"] = seller.email if seller else None
@@ -3201,8 +3203,8 @@ def admin_marketplace_queue(limit: int = 20, db: Session = Depends(get_db),
                          "created_at": r.created_at.isoformat() if r.created_at else None}
                         for r in reports]
         out.append(d)
-        out.sort(key=lambda d: d["report_count"], reverse=True)
-    return {"listings": out}
+    out.sort(key=lambda d: d["report_count"], reverse=True)
+    return {"listings": out[:limit]}
 
 
 @app.get("/admin/users/lookup")
