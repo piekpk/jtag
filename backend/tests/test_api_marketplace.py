@@ -21,6 +21,31 @@ def _create_listing(client, headers, title="Used winch"):
         headers=headers,
     )
 
+def _create_priced_listing(client, headers, price, title="Priced winch"):
+    return client.post(
+        "/marketplace",
+        files={"photo": ("winch.png", PNG_BYTES, "image/png")},
+        data={"title": title,
+              "description": "Works fine, upgraded to a bigger one.",
+              "contact_info": "seller@example.com",
+              "price": str(price)},
+        headers=headers,
+    )
+
+
+def _favorite(client, headers, listing_id):
+    return client.post(f"/marketplace/{listing_id}/favorite", headers=headers)
+
+
+def _notifications(client, headers):
+    r = client.get("/notifications", headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()["notifications"]
+
+
+def _set_price(client, headers, listing_id, price):
+    return client.post(f"/marketplace/{listing_id}/price",
+                       json={"price": price}, headers=headers)
 
 def test_create_listing_success(client, user_a):
     a_id, a_headers = user_a
@@ -76,3 +101,64 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     listing_id = created.json()["id"]
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
+
+def test_price_drop_notifies_favoriter(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_priced_listing(client, b_headers, 400)
+    listing_id = created.json()["id"]
+    _favorite(client, a_headers, listing_id)
+    r = _set_price(client, b_headers, listing_id, 350)
+    assert r.status_code == 200, r.text
+    drops = [n for n in _notifications(client, a_headers) if n["type"] == "price_drop"]
+    assert len(drops) == 1
+    assert drops[0]["body"] == "Price drop: $400 → $350"
+    assert drops[0]["data"]["listing_id"] == listing_id
+
+
+def test_price_increase_no_notification(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_priced_listing(client, b_headers, 400)
+    listing_id = created.json()["id"]
+    _favorite(client, a_headers, listing_id)
+    assert _set_price(client, b_headers, listing_id, 450).status_code == 200
+    drops = [n for n in _notifications(client, a_headers) if n["type"] == "price_drop"]
+    assert drops == []
+
+
+def test_unfavorited_buyer_no_notification(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_priced_listing(client, b_headers, 400)
+    listing_id = created.json()["id"]
+    _favorite(client, a_headers, listing_id)
+    d = client.delete(f"/marketplace/{listing_id}/favorite", headers=a_headers)
+    assert d.status_code == 200, d.text
+    assert _set_price(client, b_headers, listing_id, 300).status_code == 200
+    drops = [n for n in _notifications(client, a_headers) if n["type"] == "price_drop"]
+    assert drops == []
+
+
+def test_price_update_guards(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_priced_listing(client, b_headers, 400)
+    listing_id = created.json()["id"]
+    r = _set_price(client, a_headers, listing_id, 350)
+    assert r.status_code == 403
+    r = _set_price(client, b_headers, listing_id, -5)
+    assert r.status_code == 400
+
+
+def test_second_drop_alerts_again_with_new_baseline(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    _b_id, b_headers = user_b
+    created = _create_priced_listing(client, b_headers, 400)
+    listing_id = created.json()["id"]
+    _favorite(client, a_headers, listing_id)
+    _set_price(client, b_headers, listing_id, 350)
+    _set_price(client, b_headers, listing_id, 300)
+    drops = [n for n in _notifications(client, a_headers) if n["type"] == "price_drop"]
+    assert len(drops) == 2
+    assert drops[0]["body"] == "Price drop: $350 → $300"
