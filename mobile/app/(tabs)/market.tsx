@@ -155,6 +155,7 @@ export default function MarketScreen() {
       await createListing({
         photoUri: cPhoto, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
         description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
+        isObo: cObo, acceptsTrades: cTrades,
       });
       setShowCreate(false);
       resetCreate();
