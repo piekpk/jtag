@@ -93,3 +93,18 @@ export const deleteListing = (id) =>
 
 export const markListingSold = (id, sold = true) =>
   reqJson(`/marketplace/${id}/sold?sold=${sold ? 'true' : 'false'}`, { method: 'POST' });
+
+export const listFavorites = () => reqJson('/marketplace/favorites');
+
+export const favoriteListing = (id) =>
+  reqJson(`/marketplace/${id}/favorite`, { method: 'POST' });
+
+export const unfavoriteListing = (id) =>
+  reqJson(`/marketplace/${id}/favorite`, { method: 'DELETE' });
+
+export const updateListingPrice = (id, price) =>
+  reqJson(`/marketplace/${id}/price`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ price }),
+  });
