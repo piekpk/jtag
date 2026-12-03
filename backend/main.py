@@ -2468,13 +2468,6 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
     db.add(listing)
     db.commit()
     db.refresh(listing)
-    for s in db.query(SavedSearch).filter(SavedSearch.user_id != current_user.id).all():
-    if _search_matches(s, listing):
-        _notify_user(db, s.user_id, "saved_search_match",
-                     "New listing matches your saved search",
-                     listing.title,
-                     data={"listing_id": listing.id, "saved_search_id": s.id})
-    db.commit()
     os.makedirs(os.path.join(UPLOAD_DIR, "marketplace"), exist_ok=True)
     ext = re.sub(r"[^a-z0-9]", "", ((photo.filename or "jpg").split(".")[-1].lower()[:5])) or "jpg"
     filename = f"listing_{listing.id}_{uuid4().hex}.{ext}"
@@ -2483,6 +2476,13 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
     listing.photo_url = f"/uploads/marketplace/{filename}"
     db.commit()
     db.refresh(listing)
+    for s in db.query(SavedSearch).filter(SavedSearch.user_id != current_user.id).all():
+        if _search_matches(s, listing):
+            _notify_user(db, s.user_id, "saved_search_match",
+                         "New listing matches your saved search",
+                         listing.title,
+                         data={"listing_id": listing.id, "saved_search_id": s.id})
+    db.commit()
     return _listing_dict(db, listing)
 
 
