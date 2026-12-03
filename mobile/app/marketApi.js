@@ -93,3 +93,7 @@ export const deleteListing = (id) =>
 
 export const markListingSold = (id, sold = true) =>
   reqJson(`/marketplace/${id}/sold?sold=${sold ? 'true' : 'false'}`, { method: 'POST' });
+
+export function getPriceHistory(category) {
+  return reqJson(`/marketplace/price-history?category=${encodeURIComponent(category)}`);
+}
