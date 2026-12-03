@@ -290,6 +290,21 @@ export default function MarketScreen() {
         ))}
       </ScrollView>
 
+      {locDenied && <Text style={styles.locPrompt}>Enable location to see distances</Text>}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}
+        contentContainerStyle={styles.chips}>
+        <TouchableOpacity style={[styles.chip, radius === null && styles.chipOn]}
+          onPress={() => setRadius(null)}>
+          <Text style={[styles.chipText, radius === null && styles.chipTextOn]}>Any distance</Text>
+        </TouchableOpacity>
+        {RADIUS_OPTIONS.map((r) => (
+          <TouchableOpacity key={r} style={[styles.chip, radius === r && styles.chipOn]}
+            onPress={() => setRadius(r)}>
+            <Text style={[styles.chipText, radius === r && styles.chipTextOn]}>{r} mi</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+
       {loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
       ) : loadError ? (
@@ -305,9 +320,11 @@ export default function MarketScreen() {
             tintColor="#d4af37" colors={['#d4af37']} />}>
           {listings.length === 0 ? (
             <Text style={styles.empty}>
-              {debouncedQ || category !== 'All'
-                ? 'No listings match your search.'
-                : 'No listings yet. Tap + to post the first one.'}
+              {radius != null
+                ? `No listings within ${radius} miles. Try widening your search.`
+                : debouncedQ || category !== 'All'
+                  ? 'No listings match your search.'
+                  : 'No listings yet. Tap + to post the first one.'}
             </Text>
           ) : listings.map(renderCard)}
         </ScrollView>
@@ -474,6 +491,7 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  locPrompt: { fontSize: 13, color: '#6b7280', textAlign: 'center', marginVertical: 10 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
