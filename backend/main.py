@@ -2508,49 +2508,6 @@ def list_marketplace(q: str = None, category: str = None, include_sold: bool = F
             .limit(min(limit, 100)).offset(max(offset, 0)).all())
     return {"total": total, "listings": [_listing_dict(db, l) for l in rows]}
 
-
-@app.get("/marketplace/{listing_id}")
-def get_listing(listing_id: int, db: Session = Depends(get_db),
-                current_user: User = Depends(get_current_user)):
-    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
-    if not l:
-        raise HTTPException(status_code=404, detail="Listing not found")
-    return _listing_dict(db, l)
-
-
-def _listing_or_403(db: Session, listing_id: int, current_user: User) -> MarketListing:
-    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
-    if not l:
-        raise HTTPException(status_code=404, detail="Listing not found")
-    if l.user_id != current_user.id and not current_user.is_admin:
-        raise HTTPException(status_code=403, detail="Not your listing")
-    return l
-
-
-@app.delete("/marketplace/{listing_id}")
-def delete_listing(listing_id: int, db: Session = Depends(get_db),
-                   current_user: User = Depends(get_current_user)):
-    l = _listing_or_403(db, listing_id, current_user)
-    if l.photo_url:
-        try:
-            os.remove(os.path.join(UPLOAD_DIR, "marketplace",
-                                   os.path.basename(l.photo_url)))
-        except OSError:
-            pass
-    db.delete(l)
-    db.commit()
-    return {"deleted": True}
-
-
-@app.post("/marketplace/{listing_id}/sold")
-def mark_listing_sold(listing_id: int, sold: bool = True,
-                      db: Session = Depends(get_db),
-                      current_user: User = Depends(get_current_user)):
-    l = _listing_or_403(db, listing_id, current_user)
-    l.is_sold = sold
-    db.commit()
-    return _listing_dict(db, l)
-
 class SavedSearchCreate(BaseModel):
     query: str = ""
     category: str = "All"
@@ -2611,6 +2568,49 @@ def delete_saved_search(search_id: int, db: Session = Depends(get_db),
     db.delete(s)
     db.commit()
     return {"deleted": True}
+
+@app.get("/marketplace/{listing_id}")
+def get_listing(listing_id: int, db: Session = Depends(get_db),
+                current_user: User = Depends(get_current_user)):
+    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
+    if not l:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    return _listing_dict(db, l)
+
+
+def _listing_or_403(db: Session, listing_id: int, current_user: User) -> MarketListing:
+    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
+    if not l:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    if l.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your listing")
+    return l
+
+
+@app.delete("/marketplace/{listing_id}")
+def delete_listing(listing_id: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    if l.photo_url:
+        try:
+            os.remove(os.path.join(UPLOAD_DIR, "marketplace",
+                                   os.path.basename(l.photo_url)))
+        except OSError:
+            pass
+    db.delete(l)
+    db.commit()
+    return {"deleted": True}
+
+
+@app.post("/marketplace/{listing_id}/sold")
+def mark_listing_sold(listing_id: int, sold: bool = True,
+                      db: Session = Depends(get_db),
+                      current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    l.is_sold = sold
+    db.commit()
+    return _listing_dict(db, l)
+
 
 # --- Admin web panel ---
 # Single-page admin UI served at /admin. Sign in with an admin account;
