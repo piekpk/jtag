@@ -261,6 +261,7 @@ _ensure_fcm_token_column()
 _ensure_google_sub_column()
 _ensure_facebook_id_column()
 _ensure_x_id_column()
+_ensure_listing_condition_column()
 _install_duck_sprites()
 _bootstrap_admins()
 
