@@ -47,6 +47,7 @@ export default function MarketScreen() {
   const [myUserId, setMyUserId] = useState(null);
   const [selected, setSelected] = useState(null);
   const [showPriceEdit, setShowPriceEdit] = useState(false);
+  const [favIds, setFavIds] = useState([]);
   const [priceDraft, setPriceDraft] = useState('');
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
