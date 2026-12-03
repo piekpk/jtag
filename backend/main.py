@@ -2436,7 +2436,7 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "category": l.category, "is_sold": l.is_sold,
         "created_at": l.created_at.isoformat() if l.created_at else None,
         "seller_has_rig": bool(settings.get("vehicleTitle")),
-        "seller_rig_private": settings.get("discoverable") is False,
+        "seller_rig_private": settings.get("private") is True,
     }
 
 
