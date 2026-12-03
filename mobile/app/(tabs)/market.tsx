@@ -128,7 +128,7 @@ export default function MarketScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [debouncedQ, category]);
+  }, [debouncedQ, category, buyerLoc]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
