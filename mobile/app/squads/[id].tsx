@@ -52,12 +52,19 @@ export default function SquadProfileScreen() {
   // rendered only when the caller belongs to the squad.
   const [feedEvents, setFeedEvents] = useState([]);
   const [feedLoaded, setFeedLoaded] = useState(false);
+  const [feedError, setFeedError] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editPrivate, setEditPrivate] = useState(false);
 
   const loadSquad = useCallback(async () => {
+    // Clear the previous squad's feed before loading (Paul, #128):
+    // switching squads briefly showed the old feed, and a failed
+    // refetch left stale events with no indication.
+    setFeedEvents([]);
+    setFeedLoaded(false);
+    setFeedError(false);
     try {
       const headers = await getAuthHeaders();
       const response = await fetch(`${API_URL}/squads/${id}`, { headers });
@@ -86,9 +93,12 @@ export default function SquadProfileScreen() {
           );
           if (feedResponse.ok) {
             setFeedEvents(await feedResponse.json());
+          } else {
+            setFeedError(true);
           }
         } catch (e) {
           // Feed is best-effort: the profile still renders without it.
+          setFeedError(true);
         } finally {
           setFeedLoaded(true);
         }
@@ -470,7 +480,7 @@ export default function SquadProfileScreen() {
       </View>
       {item.joined_at ? (
         <Text style={styles.joinedText}>
-          Joined {new Date(item.joined_at).toLocaleDateString()}
+          Joined {parseUtc(item.joined_at).toLocaleDateString()}
         </Text>
       ) : null}
       {isLeader && item.role !== 'leader' ? (
@@ -494,6 +504,11 @@ export default function SquadProfileScreen() {
     </View>
   );
 
+  // Backend sends naive UTC (no suffix); parse as UTC so local display
+  // is correct. Same pattern as meetupApi.js, sosApi.js and map.tsx.
+  const parseUtc = (iso) =>
+    new Date(/Z|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`);
+
   const renderFeedEvent = (event, index) => (
     <View
       key={`${event.type}-${event.user_id}-${event.created_at || ''}-${index}`}
@@ -503,7 +518,7 @@ export default function SquadProfileScreen() {
       <Text style={styles.feedDetail}>{event.detail}</Text>
       {event.created_at ? (
         <Text style={styles.feedTime}>
-          {new Date(event.created_at).toLocaleString()}
+          {parseUtc(event.created_at).toLocaleString()}
         </Text>
       ) : null}
     </View>
@@ -683,9 +698,13 @@ export default function SquadProfileScreen() {
               <Text style={styles.sectionHeader}>Squad Activity</Text>
               {!feedLoaded ? (
                 <ActivityIndicator color="#d4af37" />
+              ) : feedError ? (
+                <Text style={styles.emptyText}>
+                  {"Couldn't load squad activity — pull to refresh to try again."}
+                </Text>
               ) : feedEvents.length === 0 ? (
                 <Text style={styles.emptyText}>
-                  {'No squad activity yet — be the first to post'}
+                  {'No squad activity yet'}
                 </Text>
               ) : (
                 feedEvents.map((event, index) => renderFeedEvent(event, index))
