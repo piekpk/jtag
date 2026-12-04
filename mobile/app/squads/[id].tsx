@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity, Image,
-  ActivityIndicator, SafeAreaView,
+  ActivityIndicator, SafeAreaView, TextInput,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { API_URL } from '../config.js';
@@ -34,6 +34,16 @@ export default function SquadProfileScreen() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isActing, setIsActing] = useState(false);
   const [actionError, setActionError] = useState('');
+  // Invite UI (S3.2, #47): members search users (the same
+  // /users/search endpoint Browse uses) and invite them via
+  // POST /squads/{id}/invites (S3.1, #46).
+  const [showInvite, setShowInvite] = useState(false);
+  const [inviteQuery, setInviteQuery] = useState('');
+  const [inviteResults, setInviteResults] = useState([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [invitingId, setInvitingId] = useState(null);
+  const [invitedIds, setInvitedIds] = useState([]);
+  const [inviteError, setInviteError] = useState('');
 
   const loadSquad = useCallback(async () => {
     try {
@@ -123,6 +133,101 @@ export default function SquadProfileScreen() {
       { text: 'Cancel' },
       { text: 'Leave', onPress: doLeave },
     ]);
+  };
+
+  // Debounced user search for the invite picker, mirroring Browse:
+  // /users/search needs at least 2 characters and never returns
+  // emails or locations.
+  useEffect(() => {
+    if (!showInvite || inviteQuery.trim().length < 2) {
+      setInviteResults([]);
+      setIsSearching(false);
+      return;
+    }
+    setIsSearching(true);
+    const t = setTimeout(async () => {
+      try {
+        const headers = await getAuthHeaders();
+        const response = await fetch(
+          `${API_URL}/users/search?q=${encodeURIComponent(inviteQuery.trim())}`,
+          { headers }
+        );
+        if (response.ok) {
+          setInviteResults(await response.json());
+        }
+      } catch (e) {
+        console.error('Invite user search failed:', e);
+      } finally {
+        setIsSearching(false);
+      }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [showInvite, inviteQuery]);
+
+  const handleInvite = async (userId) => {
+    setInviteError('');
+    setInvitingId(userId);
+    try {
+      const headers = await getAuthHeaders();
+      const response = await fetch(`${API_URL}/squads/${id}/invites`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ user_id: userId }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setInviteError(data.detail || 'Could not send that invite. Please try again.');
+        return;
+      }
+      setInvitedIds((prev) => [...prev, userId]);
+    } catch (e) {
+      setInviteError('Network error. Could not reach the server.');
+    } finally {
+      setInvitingId(null);
+    }
+  };
+
+  const renderInviteResult = ({ item }) => {
+    const alreadyMember = squad.members.some((m) => m.user_id === item.id);
+    const alreadyInvited = invitedIds.includes(item.id);
+    return (
+      <View style={styles.inviteRow}>
+        <View style={styles.inviteAvatarContainer}>
+          {item.profile_picture_url ? (
+            <Image
+              source={{
+                uri: getImageUrl(item.profile_picture_url),
+                headers: {
+                  'ngrok-skip-browser-warning': 'true',
+                  'User-Agent': 'JtapApp/1.0',
+                },
+              }}
+              style={styles.inviteAvatar}
+            />
+          ) : (
+            <Text style={styles.inviteAvatarPlaceholder}>🚙</Text>
+          )}
+        </View>
+        <Text style={styles.inviteName} numberOfLines={1}>
+          {(item.settings && item.settings.ownerName) || 'Fellow Jeeper'}
+        </Text>
+        {alreadyMember ? (
+          <Text style={styles.inviteStateText}>Member</Text>
+        ) : alreadyInvited ? (
+          <Text style={styles.inviteStateText}>Invited ✓</Text>
+        ) : (
+          <TouchableOpacity
+            style={[styles.inviteSendBtn, invitingId === item.id && styles.btnDisabled]}
+            onPress={() => handleInvite(item.id)}
+            disabled={invitingId === item.id}
+          >
+            {invitingId === item.id
+              ? <ActivityIndicator color="#121212" size="small" />
+              : <Text style={styles.inviteSendBtnText}>Invite</Text>}
+          </TouchableOpacity>
+        )}
+      </View>
+    );
   };
 
   if (status === 'loading') {
@@ -272,6 +377,43 @@ export default function SquadProfileScreen() {
                 </TouchableOpacity>
               )}
               {actionError ? <Text style={styles.actionError}>{actionError}</Text> : null}
+              {/* Invite control (S3.2, #47): members only -- the
+                  backend also enforces this with a 403. */}
+              {squad.my_role ? (
+                <View style={styles.invitePanel}>
+                  <TouchableOpacity
+                    style={styles.inviteToggleBtn}
+                    onPress={() => setShowInvite((prev) => !prev)}
+                  >
+                    <Text style={styles.inviteToggleBtnText}>
+                      {showInvite ? 'Close Invite' : 'Invite Members'}
+                    </Text>
+                  </TouchableOpacity>
+                  {showInvite ? (
+                    <View style={styles.inviteSearchBox}>
+                      <TextInput
+                        style={styles.inviteInput}
+                        value={inviteQuery}
+                        onChangeText={setInviteQuery}
+                        placeholder="Search by name or rig"
+                        placeholderTextColor="#8e8e93"
+                      />
+                      {isSearching ? (
+                        <ActivityIndicator color="#d4af37" style={styles.inviteSpinner} />
+                      ) : null}
+                      {inviteError ? <Text style={styles.actionError}>{inviteError}</Text> : null}
+                      {inviteResults.map((item) => (
+                        <View key={String(item.id)}>
+                          {renderInviteResult({ item })}
+                        </View>
+                      ))}
+                      {inviteResults.length === 0 && inviteQuery.trim().length >= 2 && !isSearching ? (
+                        <Text style={styles.inviteEmptyText}>No users found.</Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
             </View>
             <Text style={styles.sectionHeader}>Members</Text>
           </View>
@@ -311,6 +453,39 @@ const styles = StyleSheet.create({
   leaveBtnText: { color: '#f28b82', fontSize: 16, fontWeight: '600' },
   btnDisabled: { opacity: 0.6 },
   inviteNote: { fontSize: 14, color: '#8e8e93', marginTop: 16, textAlign: 'center' },
+  invitePanel: { alignSelf: 'stretch', marginTop: 16 },
+  inviteToggleBtn: {
+    backgroundColor: '#1e1e1e', borderRadius: 10, alignSelf: 'stretch',
+    borderWidth: 1, borderColor: '#D4AF37',
+    paddingVertical: 12, alignItems: 'center',
+  },
+  inviteToggleBtnText: { color: '#D4AF37', fontSize: 15, fontWeight: '600' },
+  inviteSearchBox: { marginTop: 12 },
+  inviteInput: {
+    backgroundColor: '#1e1e1e', borderRadius: 10, borderWidth: 1,
+    borderColor: '#2c2c2e', color: '#fff', fontSize: 15,
+    paddingHorizontal: 14, paddingVertical: 11,
+  },
+  inviteSpinner: { marginTop: 10 },
+  inviteRow: {
+    flexDirection: 'row', alignItems: 'center',
+    backgroundColor: '#1e1e1e', borderRadius: 10,
+    paddingHorizontal: 12, paddingVertical: 9, marginTop: 8,
+  },
+  inviteAvatarContainer: {
+    width: 38, height: 38, borderRadius: 19, backgroundColor: '#2c2c2e',
+    justifyContent: 'center', alignItems: 'center', overflow: 'hidden', marginRight: 10,
+  },
+  inviteAvatar: { width: '100%', height: '100%' },
+  inviteAvatarPlaceholder: { fontSize: 18 },
+  inviteName: { flex: 1, fontSize: 15, fontWeight: '600', color: '#fff' },
+  inviteStateText: { fontSize: 13, color: '#8e8e93', fontWeight: '600' },
+  inviteSendBtn: {
+    backgroundColor: '#D4AF37', borderRadius: 8,
+    paddingHorizontal: 14, paddingVertical: 7,
+  },
+  inviteSendBtnText: { color: '#121212', fontSize: 14, fontWeight: '600' },
+  inviteEmptyText: { color: '#8e8e93', fontSize: 14, textAlign: 'center', marginTop: 10 },
   actionError: { color: '#f28b82', fontSize: 14, marginTop: 12, textAlign: 'center' },
   sectionHeader: { fontSize: 18, fontWeight: 'bold', color: '#fff', marginBottom: 12 },
   memberRow: { justifyContent: 'space-between', marginBottom: 12 },

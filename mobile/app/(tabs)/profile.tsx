@@ -42,6 +42,9 @@ export default function MyRigScreen() {
   const [alerts, setAlerts] = useState<any[]>([]);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
   const [inventory, setInventory] = useState<any[]>([]);
+  // Pending squad invites (S3.2, #47), from GET /invites (S3.1, #46).
+  const [pendingInvites, setPendingInvites] = useState<any[]>([]);
+  const [inviteBusyId, setInviteBusyId] = useState<number | null>(null);
   const [showPicker, setShowPicker] = useState(false);
   const [urlPlatform, setUrlPlatform] = useState<string | null>(null);
   const [urlValue, setUrlValue] = useState('');
@@ -61,6 +64,46 @@ export default function MyRigScreen() {
       refreshAlerts();
     }, [refreshAlerts])
   );
+
+  const refreshInvites = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_URL}/invites`, {
+        headers: await getAuthHeaders(),
+      });
+      if (response.ok) {
+        setPendingInvites(await response.json());
+      }
+    } catch (e) {}
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshInvites();
+    }, [refreshInvites])
+  );
+
+  const handleRespondInvite = async (inviteId: number, action: 'accept' | 'decline') => {
+    setInviteBusyId(inviteId);
+    try {
+      const response = await fetch(`${API_URL}/invites/${inviteId}/${action}`, {
+        method: 'POST',
+        headers: await getAuthHeaders(),
+      });
+      if (!response.ok) {
+        let msg = 'Could not respond to that invite.';
+        try {
+          const err = await response.json();
+          if (err && typeof err.detail === 'string' && err.detail) msg = err.detail;
+        } catch (_) {}
+        showAlert('Invite', msg);
+      }
+    } catch (e) {
+      showAlert('Network Error', 'Failed to connect to the server.');
+    } finally {
+      setInviteBusyId(null);
+      refreshInvites();
+    }
+  };
 
   const openAlerts = () => {
     refreshAlerts();
@@ -529,6 +572,39 @@ export default function MyRigScreen() {
         )}
       </View>
 
+      {/* Pending squad invites (S3.2, #47) */}
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Pending invites</Text>
+        {pendingInvites.length === 0 ? (
+          <Text style={styles.inviteEmptyText}>No pending invites</Text>
+        ) : (
+          pendingInvites.map((invite) => (
+            <View style={styles.inviteRow} key={invite.id}>
+              <View style={styles.inviteInfo}>
+                <Text style={styles.inviteSquadName}>{invite.squad_name || 'A squad'}</Text>
+                <Text style={styles.inviteMeta}>
+                  Invited by {invite.inviter_display_name || 'Fellow Jeeper'}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={[styles.inviteAcceptBtn, inviteBusyId === invite.id && styles.inviteBtnDisabled]}
+                onPress={() => handleRespondInvite(invite.id, 'accept')}
+                disabled={inviteBusyId === invite.id}
+              >
+                <Text style={styles.inviteAcceptText}>Accept</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.inviteDeclineBtn, inviteBusyId === invite.id && styles.inviteBtnDisabled]}
+                onPress={() => handleRespondInvite(invite.id, 'decline')}
+                disabled={inviteBusyId === invite.id}
+              >
+                <Text style={styles.inviteDeclineText}>Decline</Text>
+              </TouchableOpacity>
+            </View>
+          ))
+        )}
+      </View>
+
       {/* Log Out Button Section */}
       <View style={styles.logoutContainer}>
         <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
@@ -728,6 +804,16 @@ const styles = StyleSheet.create({
   socialRemoveText: { color: '#e5484d', fontSize: 16, fontWeight: 'bold' },
   socialAdd: { borderWidth: 1, borderColor: '#d4af37', borderStyle: 'dashed', borderRadius: 12, padding: 14, alignItems: 'center' },
   socialAddText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },
+  inviteEmptyText: { color: '#888', fontSize: 15 },
+  inviteRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#2c2c2e', borderRadius: 10, padding: 12, marginBottom: 8 },
+  inviteInfo: { flex: 1, marginRight: 8 },
+  inviteSquadName: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  inviteMeta: { color: '#888', fontSize: 12, marginTop: 2 },
+  inviteAcceptBtn: { backgroundColor: '#d4af37', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, marginRight: 8 },
+  inviteAcceptText: { color: '#121212', fontSize: 13, fontWeight: '700' },
+  inviteDeclineBtn: { borderWidth: 1, borderColor: '#e5484d', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8 },
+  inviteDeclineText: { color: '#e5484d', fontSize: 13, fontWeight: '700' },
+  inviteBtnDisabled: { opacity: 0.6 },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'flex-end' },
   modalBox: { backgroundColor: '#1e1e1e', borderTopLeftRadius: 20, borderTopRightRadius: 20, padding: 20, maxHeight: '80%' },
   modalTitle: { color: '#fff', fontSize: 18, fontWeight: '800', marginBottom: 4, textAlign: 'center' },
