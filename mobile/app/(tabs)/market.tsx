@@ -73,6 +73,7 @@ export default function MarketScreen() {
   const [debouncedQ, setDebouncedQ] = useState('');
   const [category, setCategory] = useState('All');
   const [myUserId, setMyUserId] = useState(null);
+  const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
@@ -111,7 +112,9 @@ export default function MarketScreen() {
   const [posting, setPosting] = useState(false);
 
   useEffect(() => {
-    AsyncStorage.getItem('userId').then(setMyUserId);
+    AsyncStorage.getItem('userId')
+      .then((id) => { setMyUserId(id); setUserIdLoaded(true); })
+      .catch(() => setUserIdLoaded(true));
   }, []);
 
   useEffect(() => {
@@ -165,6 +168,7 @@ export default function MarketScreen() {
   useEffect(() => { if (view === 'mine') loadMine(); }, [view, loadMine]);
   
   const openMyListings = () => {
+    if (!userIdLoaded) return;
     if (!myUserId) { router.replace('/'); return; }
     setView('mine');
   };
@@ -313,6 +317,13 @@ export default function MarketScreen() {
 
   const isMineSelected = selected && myUserId && String(selected.user_id) === String(myUserId);
 
+  const visibleMine = myListings.filter((l) => {
+    const q = debouncedQ.trim().toLowerCase();
+    if (!q) return true;
+    return (l.title || '').toLowerCase().includes(q)
+      || (l.description || '').toLowerCase().includes(q);
+  });
+
   return (
     <View style={styles.container}>
       <TouchableOpacity
@@ -384,7 +395,7 @@ export default function MarketScreen() {
           <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
             refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
               tintColor="#d4af37" colors={['#d4af37']} />}>
-            {myListings.map(renderMyCard)}
+            {visibleMine.map(renderMyCard)}
           </ScrollView>
         )
       ) : loading ? (
@@ -396,7 +407,11 @@ export default function MarketScreen() {
             <Text style={styles.retryText}>Retry</Text>
           </TouchableOpacity>
         </View>
-      ) : (
+      ) : visibleMine.length === 0 ? (
+        <View style={styles.center}>
+          <Text style={styles.empty}>No listings match your search.</Text>
+        </View>
+        ) : (
         <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh}
             tintColor="#d4af37" colors={['#d4af37']} />}>
