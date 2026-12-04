@@ -75,6 +75,27 @@ class SquadDetailResponse(SquadResponse):
     members: list[SquadMemberDetail] = []
 
 
+class SquadInviteCreate(BaseModel):
+    user_id: int
+
+
+class SquadInviteResponse(BaseModel):
+    """One squad invite. Like SquadMemberDetail, it carries display
+    names only -- never an email address."""
+
+    id: int
+    squad_id: int
+    squad_name: Optional[str] = None
+    invited_user_id: int
+    invited_by: int
+    inviter_display_name: Optional[str] = None
+    status: str
+    created_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
 class RigCreate(BaseModel):
     year: Optional[int] = None
     make: Optional[str] = None
