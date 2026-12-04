@@ -2630,6 +2630,7 @@ def update_listing(listing_id: int, photo: UploadFile = File(None),
 
     db.commit()
     db.refresh(l)
+
     return _listing_dict(db, l)
 
 # --- Admin web panel ---

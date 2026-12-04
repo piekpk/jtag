@@ -36,6 +36,18 @@ function formatPrice(p) {
   return `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
+const friendlyError = (message) => {
+  if (!message) return null;
+  try {
+    const parsed = JSON.parse(message);
+    if (typeof parsed.detail === 'string') return parsed.detail;
+    if (Array.isArray(parsed.detail) && parsed.detail[0]?.msg) return parsed.detail[0].msg;
+  } catch {
+    // Not JSON — use it as-is.
+  }
+  return message;
+};
+
 export default function MarketScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
@@ -200,7 +212,7 @@ export default function MarketScreen() {
       }
     } catch (e) {
       showAlert(editing ? 'Save failed' : 'Post failed',
-        e.message || (editing ? 'Could not save your listing.' : 'Could not post your listing.'));
+        friendlyError(e.message) || (editing ? 'Could not save your listing.' : 'Could not post your listing.'));
     } finally {
       setPosting(false);
     }
