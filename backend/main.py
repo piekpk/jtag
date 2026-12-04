@@ -2584,6 +2584,7 @@ def update_listing(listing_id: int, photo: UploadFile = File(None),
     l.contact_info = contact_info
     l.category = (category or "Other").strip() or "Other"
 
+    old_photo_url = None
     if photo_data is not None:
         old_photo_url = l.photo_url
         os.makedirs(os.path.join(UPLOAD_DIR, "marketplace"), exist_ok=True)
@@ -2592,15 +2593,17 @@ def update_listing(listing_id: int, photo: UploadFile = File(None),
         with open(os.path.join(UPLOAD_DIR, "marketplace", filename), "wb+") as f:
             f.write(photo_data)
         l.photo_url = f"/uploads/marketplace/{filename}"
-        if old_photo_url and os.path.basename(old_photo_url) != filename:
+        
+    db.commit()
+    db.refresh(l)
+
+    if old_photo_url and os.path.basename(old_photo_url) != filename:
             try:
                 os.remove(os.path.join(UPLOAD_DIR, "marketplace",
                                        os.path.basename(old_photo_url)))
             except OSError:
                 pass
 
-    db.commit()
-    db.refresh(l)
     return _listing_dict(db, l)
 
 # --- Admin web panel ---
