@@ -75,6 +75,20 @@ class SquadDetailResponse(SquadResponse):
     members: list[SquadMemberDetail] = []
 
 
+class SquadUpdate(BaseModel):
+    """Leader-only squad edit (S5.1, #50). All fields optional; only
+    the fields sent are changed."""
+
+    name: Optional[str] = None
+    description: Optional[str] = None
+    avatar_url: Optional[str] = None
+    is_private: Optional[bool] = None
+
+
+class SquadTransfer(BaseModel):
+    user_id: int
+
+
 class SquadInviteCreate(BaseModel):
     user_id: int
 
