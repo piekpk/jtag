@@ -2544,6 +2544,67 @@ def mark_listing_sold(listing_id: int, sold: bool = True,
     db.commit()
     return _listing_dict(db, l)
 
+@app.put("/marketplace/{listing_id}")
+def update_listing(listing_id: int, photo: UploadFile = File(None),
+                   title: str = Form(...), price: float = Form(0.0),
+                   description: str = Form(...), contact_info: str = Form(...),
+                   category: str = Form("Other"),
+                   db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    if l.is_sold:
+        raise HTTPException(status_code=400, detail="Sold listings can't be edited")
+    title = (title or "").strip()
+    description = (description or "").strip()
+    contact_info = (contact_info or "").strip()
+    if not title or not description or not contact_info:
+        raise HTTPException(status_code=400, detail="Title, description, and contact info are required")
+    if len(title) > 120:
+        raise HTTPException(status_code=400, detail="Title too long (120 chars max)")
+    if len(description) > 1000:
+        raise HTTPException(status_code=400, detail="Description too long (1000 chars max)")
+    if len(contact_info) > 120:
+        raise HTTPException(status_code=400, detail="Contact info too long (120 chars max)")
+    _require_clean(title, description, contact_info)
+    if price < 0:
+        raise HTTPException(status_code=400, detail="Price cannot be negative")
+
+    # Photo is optional on edit: no photo sent -> keep the existing one.
+    photo_data = None
+    if photo is not None:
+        if not photo.content_type or not photo.content_type.startswith("image/"):
+            raise HTTPException(status_code=400, detail="Photo must be an image")
+        photo_data = photo.file.read(10 * 1024 * 1024 + 1)
+        if len(photo_data) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Photo must be 10MB or less")
+
+    l.title = title
+    l.price = price
+    l.description = description
+    l.contact_info = contact_info
+    l.category = (category or "Other").strip() or "Other"
+
+    old_photo_url = None
+    if photo_data is not None:
+        old_photo_url = l.photo_url
+        os.makedirs(os.path.join(UPLOAD_DIR, "marketplace"), exist_ok=True)
+        ext = re.sub(r"[^a-z0-9]", "", ((photo.filename or "jpg").split(".")[-1].lower()[:5])) or "jpg"
+        filename = f"listing_{l.id}_{uuid4().hex}.{ext}"
+        with open(os.path.join(UPLOAD_DIR, "marketplace", filename), "wb+") as f:
+            f.write(photo_data)
+        l.photo_url = f"/uploads/marketplace/{filename}"
+        
+    db.commit()
+    db.refresh(l)
+
+    if old_photo_url and os.path.basename(old_photo_url) != filename:
+            try:
+                os.remove(os.path.join(UPLOAD_DIR, "marketplace",
+                                       os.path.basename(old_photo_url)))
+            except OSError:
+                pass
+
+    return _listing_dict(db, l)
 
 # --- Admin web panel ---
 # Single-page admin UI served at /admin. Sign in with an admin account;
