@@ -1,15 +1,15 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity, ActivityIndicator,
-  RefreshControl, Modal, TextInput, Image, Animated,
+  RefreshControl, Modal, TextInput, Image, Animated, Dimensions,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
-  listMarketplace, createListing, deleteListing, markListingSold, getListing,
-  photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS,
+  listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
+  listMyListings, repostListing, photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -18,6 +18,7 @@ const MARKET_HEADERS = [
   require('../../assets/market-headers/market-garage.webp'),
   require('../../assets/market-headers/market-tailgate.webp'),
 ];
+const SCREEN_WIDTH = Dimensions.get('window').width;
 const MARKET_HEADER_KEY = 'jtap_market_header_idx';
 
 function timeAgo(iso) {
@@ -35,6 +36,46 @@ function formatPrice(p) {
   return `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
+const LISTING_EXPIRY_DAYS = 30;
+
+function parseUtc(iso) {
+  if (!iso) return null;
+  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso);
+  const d = new Date(hasTz ? iso : iso + 'Z');
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function listingAgeDays(l) {
+  const d = parseUtc(l && l.created_at);
+  if (!d) return 0;
+  return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
+}
+
+function listingStatus(l) {
+  if (l.is_sold) return 'Sold';
+  if (listingAgeDays(l) >= LISTING_EXPIRY_DAYS) return 'Expired';
+  return 'Active';
+}
+
+function ageLabel(l) {
+  const days = listingAgeDays(l);
+  if (days <= 0) return 'Listed today';
+  if (days === 1) return '1 day old';
+  return `${days} days old`;
+}
+
+const friendlyError = (message) => {
+  if (!message) return null;
+  try {
+    const parsed = JSON.parse(message);
+    if (typeof parsed.detail === 'string') return parsed.detail;
+    if (Array.isArray(parsed.detail) && parsed.detail[0]?.msg) return parsed.detail[0].msg;
+  } catch {
+    // Not JSON — use it as-is.
+  }
+  return message;
+};
+
 export default function MarketScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
@@ -46,10 +87,15 @@ export default function MarketScreen() {
   const [category, setCategory] = useState('All');
   const [condFilter, setCondFilter] = useState('');
   const [myUserId, setMyUserId] = useState(null);
+  const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
+  const [photoIndex, setPhotoIndex] = useState(0);
   const [loadError, setLoadError] = useState(null);
+  const [view, setView] = useState('feed');
+  const [myListings, setMyListings] = useState([]);
+  const [myLoading, setMyLoading] = useState(false);
   const [headerIdx, setHeaderIdx] = useState(0);
   const headerFade = useRef(new Animated.Value(1)).current;
 
@@ -72,7 +118,7 @@ export default function MarketScreen() {
   };
 
   // create-form state
-  const [cPhoto, setCPhoto] = useState(null);
+  const [cPhotos, setCPhotos] = useState([]);
   const [cTitle, setCTitle] = useState('');
   const [cPrice, setCPrice] = useState('');
   const [cCategory, setCCategory] = useState('Other');
@@ -81,9 +127,13 @@ export default function MarketScreen() {
   const [cDesc, setCDesc] = useState('');
   const [cContact, setCContact] = useState('');
   const [posting, setPosting] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [titleError, setTitleError] = useState('');
 
   useEffect(() => {
-    AsyncStorage.getItem('userId').then(setMyUserId);
+    AsyncStorage.getItem('userId')
+      .then((id) => { setMyUserId(id); setUserIdLoaded(true); })
+      .catch(() => setUserIdLoaded(true));
   }, []);
 
   useEffect(() => {
@@ -121,9 +171,37 @@ export default function MarketScreen() {
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
+  const loadMine = useCallback(async () => {
+    if (!myUserId) return;
+    setMyLoading(true);
+    try {
+      const data = await listMyListings(myUserId);
+      setMyListings(data.listings || []);
+    } catch (e) {
+      showAlert('Could not load your listings', e.message || 'Please try again.');
+    } finally {
+      setMyLoading(false);
+    }
+  }, [myUserId]);
+  
+  useEffect(() => { if (view === 'mine') loadMine(); }, [view, loadMine]);
+  
+  const openMyListings = () => {
+    if (!userIdLoaded) return;
+    if (!myUserId) { router.replace('/'); return; }
+    setView('mine');
+  };
+
   const onRefresh = () => { setRefreshing(true); load(); };
 
   const takePhoto = async () => {
+    const existingCount = editing
+      ? (editing.photo_urls && editing.photo_urls.length ? editing.photo_urls : [editing.photo_url]).filter(Boolean).length
+      : 0;
+    if (existingCount + cPhotos.length >= 5) {
+      showAlert('Maximum 5 photos per listing', 'Remove a photo before adding another.');
+      return;
+    }
     const perm = await ImagePicker.requestCameraPermissionsAsync();
     if (!perm.granted) {
       showAlert('Permission needed', 'Allow camera access to snap a photo of your item. Listings use live camera photos only, so buyers know every listing is real.');
@@ -134,18 +212,36 @@ export default function MarketScreen() {
       allowsEditing: false,
       quality: 0.8,
     });
-    if (!result.canceled) setCPhoto(result.assets[0].uri);
+    if (!result.canceled) setCPhotos((prev) => [...prev, result.assets[0].uri]);
   };
 
   const resetCreate = () => {
-    setCPhoto(null); setCTitle(''); setCPrice('');
+    setCPhotos([]); setCTitle(''); setCPrice('');
     setCCategory('Other'); setCDesc(''); setCContact('');
     setCCondition(''); setConditionError('');
+    setEditing(null); setTitleError('');
   };
 
+  const openEdit = (listing) => {
+    setEditing(listing);
+    setCPhotos([]);
+    setCTitle(listing.title || '');
+    setCPrice(listing.price != null ? String(listing.price) : '');
+    setCCategory(listing.category || 'Other');
+    setCCondition(listing.condition || '');
+    setCDesc(listing.description || '');
+    setCContact(listing.contact_info || '');
+    setTitleError('');
+    setSelected(null);
+    setShowCreate(true);
+  };
+  
   const handlePost = async () => {
-    if (!cPhoto) { showAlert('Photo required', 'Add one photo of the item.'); return; }
-    if (!cTitle.trim()) { showAlert('Title required', 'Give your listing a title.'); return; }
+    if (!editing && cPhotos.length === 0) { showAlert('Photo required', 'Add at least one photo of the item.'); return; }
+    if (!cTitle.trim()) {
+      if (editing) { setTitleError('Listing title is required'); return; }
+      showAlert('Title required', 'Give your listing a title.'); return;
+    }
     if (!cDesc.trim()) { showAlert('Description required', 'Describe the item.'); return; }
     if (!cContact.trim()) { showAlert('Contact info required', 'Tell buyers how to reach you.'); return; }
     if (!cCondition) { setConditionError('Item condition is required'); return; }
@@ -155,17 +251,32 @@ export default function MarketScreen() {
     }
     setPosting(true);
     try {
-      await createListing({
-        photoUri: cPhoto, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
-        description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
-        condition: cCondition,
-      });
-      setShowCreate(false);
-      resetCreate();
-      load();
-      showAlert('Posted', 'Your listing is live on the marketplace.');
+      if (editing) {
+        const updated = await updateListing(editing.id, {
+          photoUris: cPhotos, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
+          description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
+        });
+        setShowCreate(false);
+        resetCreate();
+        setSelected(updated);
+        load();
+        loadMine();
+        showAlert('Saved', 'Your listing has been updated.');
+      } else {
+        await createListing({
+          photoUris: cPhotos, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
+          description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
+          condition: cCondition,
+        });
+        setShowCreate(false);
+        resetCreate();
+        load();
+        loadMine();
+        showAlert('Posted', 'Your listing is live on the marketplace.');
+      }
     } catch (e) {
-      showAlert('Post failed', e.message || 'Could not post your listing.');
+      showAlert(editing ? 'Save failed' : 'Post failed',
+        friendlyError(e.message) || (editing ? 'Could not save your listing.' : 'Could not post your listing.'));
     } finally {
       setPosting(false);
     }
@@ -181,6 +292,7 @@ export default function MarketScreen() {
             await deleteListing(listing.id);
             setSelected(null);
             load();
+            loadMine();
           } catch (e) {
             showAlert('Delete failed', e.message || 'Could not delete the listing.');
           }
@@ -194,15 +306,27 @@ export default function MarketScreen() {
       const updated = await markListingSold(listing.id, !listing.is_sold);
       setSelected(updated);
       load();
+      loadMine();
     } catch (e) {
       showAlert('Update failed', e.message || 'Could not update the listing.');
+    }
+  };
+
+  const handleRepost = async (l) => {
+    try {
+      await repostListing(l.id);
+      showAlert('Reposted', 'Your listing is live again for 30 days.');
+      loadMine();
+      load();
+    } catch (e) {
+      showAlert('Repost failed', e.message || 'Could not repost the listing.');
     }
   };
 
   const renderCard = (l) => {
     const isMine = myUserId && String(l.user_id) === String(myUserId);
     return (
-      <TouchableOpacity key={l.id} style={styles.card} onPress={() => setSelected(l)} activeOpacity={0.85}>
+      <TouchableOpacity key={l.id} style={styles.card} onPress={() => { setPhotoIndex(0); setSelected(l); }} activeOpacity={0.85}>
         {photoUrl(l.photo_url) ? (
           <Image source={{ uri: photoUrl(l.photo_url) }} style={styles.photo} resizeMode="cover" />
         ) : (
@@ -237,7 +361,52 @@ export default function MarketScreen() {
     );
   };
 
+  const renderMyCard = (l) => {
+    const status = listingStatus(l);
+    const chipStyle = status === 'Sold' ? styles.statusSold
+      : status === 'Expired' ? styles.statusExpired : styles.statusActive;
+    return (
+      <View key={l.id} style={styles.card}>
+        <TouchableOpacity onPress={() => setSelected(l)} activeOpacity={0.85}>
+          {photoUrl(l.photo_url) ? (
+            <Image source={{ uri: photoUrl(l.photo_url) }} style={styles.photo} resizeMode="cover" />
+          ) : (
+            <View style={[styles.photo, styles.photoFallback]}><Text style={styles.photoEmoji}>🏷️</Text></View>
+          )}
+          {l.is_sold && (
+            <View style={styles.soldBanner}><Text style={styles.soldText}>SOLD</Text></View>
+          )}
+          <View style={styles.cbody}>
+            <View style={styles.row1}>
+              <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
+              <Text style={styles.price}>{formatPrice(l.price)}</Text>
+            </View>
+            <View style={styles.statusRow}>
+              <View style={[styles.statusChip, chipStyle]}>
+                <Text style={styles.statusText}>{status}</Text>
+              </View>
+              <Text style={styles.myMeta}>{ageLabel(l)}</Text>
+            </View>
+            <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
+          </View>
+        </TouchableOpacity>
+        {status === 'Expired' && (
+          <TouchableOpacity style={styles.repostBtn} onPress={() => handleRepost(l)} activeOpacity={0.85}>
+            <Text style={styles.repostBtnText}>Repost</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
+
   const isMineSelected = selected && myUserId && String(selected.user_id) === String(myUserId);
+
+  const visibleMine = myListings.filter((l) => {
+    const q = debouncedQ.trim().toLowerCase();
+    if (!q) return true;
+    return (l.title || '').toLowerCase().includes(q)
+      || (l.description || '').toLowerCase().includes(q);
+  });
 
   return (
     <View style={styles.container}>
@@ -272,6 +441,19 @@ export default function MarketScreen() {
           returnKeyType="search"
         />
       </View>
+
+      <View style={styles.viewRow}>
+        <TouchableOpacity style={[styles.viewBtn, view === 'feed' && styles.viewBtnOn]}
+          onPress={() => setView('feed')} activeOpacity={0.85}>
+          <Text style={[styles.viewBtnText, view === 'feed' && styles.viewBtnTextOn]}>All Listings</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.viewBtn, view === 'mine' && styles.viewBtnOn]}
+          onPress={openMyListings} activeOpacity={0.85}>
+          <Text style={[styles.viewBtnText, view === 'mine' && styles.viewBtnTextOn]}>My Listings</Text>
+        </TouchableOpacity>
+      </View>
+
+      {view === 'feed' && (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}
         contentContainerStyle={styles.chips}>
         {MARKET_CATEGORIES.map((c) => (
@@ -281,17 +463,35 @@ export default function MarketScreen() {
           </TouchableOpacity>
         ))}
       </ScrollView>
+      )}
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-        {['', ...MARKET_CONDITIONS].map((c) => (
-          <TouchableOpacity key={c || 'all'} onPress={() => setCondFilter(c)}
-            style={[styles.chip, condFilter === c && styles.chipOn]}>
-            <Text style={[styles.chipText, condFilter === c && styles.chipTextOn]}>{c || 'All conditions'}</Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
+<ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+  {['', ...MARKET_CONDITIONS].map((c) => (
+    <TouchableOpacity key={c || 'all'} onPress={() => setCondFilter(c)}
+      style={[styles.chip, condFilter === c && styles.chipOn]}>
+      <Text style={[styles.chipText, condFilter === c && styles.chipTextOn]}>{c || 'All conditions'}</Text>
+    </TouchableOpacity>
+  ))}
+</ScrollView>
 
-      {loading ? (
+{view === 'mine' ? (
+  myLoading ? (
+    <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
+  ) : myListings.length === 0 ? (
+    <View style={styles.center}>
+      <Text style={styles.empty}>No listings</Text>
+      <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
+        <Text style={styles.retryText}>Create listing</Text>
+      </TouchableOpacity>
+    </View>
+  ) : (
+    <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
+      refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
+        tintColor="#d4af37" colors={['#d4af37']} />}>
+      {visibleMine.map(renderMyCard)}
+    </ScrollView>
+  )
+) : loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
       ) : loadError ? (
         <View style={styles.center}>
@@ -300,7 +500,11 @@ export default function MarketScreen() {
             <Text style={styles.retryText}>Retry</Text>
           </TouchableOpacity>
         </View>
-      ) : (
+      ) : visibleMine.length === 0 ? (
+        <View style={styles.center}>
+          <Text style={styles.empty}>No listings match your search.</Text>
+        </View>
+        ) : (
         <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh}
             tintColor="#d4af37" colors={['#d4af37']} />}>
@@ -324,11 +528,34 @@ export default function MarketScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.detailBox}>
             <ScrollView>
-              {selected && photoUrl(selected.photo_url) && (
-                <TouchableOpacity onPress={() => setZoomPhoto(true)} activeOpacity={0.9}>
-                  <Image source={{ uri: photoUrl(selected.photo_url) }} style={styles.detailPhoto} resizeMode="cover" />
-                </TouchableOpacity>
-              )}
+            {selected && (() => {
+              const photos = (selected.photo_urls && selected.photo_urls.length
+                ? selected.photo_urls : [selected.photo_url]).filter(Boolean);
+              if (!photos.length) return null;
+              if (photos.length === 1) {
+                return (
+                  <TouchableOpacity onPress={() => setZoomPhoto(true)} activeOpacity={0.9}>
+                    <Image source={{ uri: photoUrl(photos[0]) }} style={styles.detailPhoto} resizeMode="cover" />
+                  </TouchableOpacity>
+                );
+              }
+              return (
+                <View>
+                  <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
+                    onScroll={(e) => setPhotoIndex(Math.round(e.nativeEvent.contentOffset.x / SCREEN_WIDTH))}
+                    scrollEventThrottle={16}>
+                    {photos.map((p, i) => (
+                      <TouchableOpacity key={p + i} onPress={() => setZoomPhoto(true)} activeOpacity={0.9}>
+                        <Image source={{ uri: photoUrl(p) }} style={[styles.detailPhoto, { width: SCREEN_WIDTH }]} resizeMode="cover" />
+                      </TouchableOpacity>
+                    ))}
+                  </ScrollView>
+                  <View style={styles.photoCount}>
+                    <Text style={styles.photoCountText}>{photoIndex + 1} of {photos.length}</Text>
+                  </View>
+                </View>
+              );
+            })()}
               {selected && (
                 <View style={styles.detailBody}>
                   <View style={styles.row1}>
@@ -347,6 +574,11 @@ export default function MarketScreen() {
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
                   {isMineSelected && (
                     <View style={styles.ownerBtns}>
+                      {!selected.is_sold && (
+                        <TouchableOpacity style={styles.editBtn} onPress={() => openEdit(selected)}>
+                          <Text style={styles.editBtnText}>Edit</Text>
+                        </TouchableOpacity>
+                      )}
                       <TouchableOpacity style={styles.soldBtn} onPress={() => handleToggleSold(selected)}>
                         <Text style={styles.soldBtnText}>
                           {selected.is_sold ? 'Mark available' : 'Mark sold'}
@@ -374,9 +606,14 @@ export default function MarketScreen() {
           <TouchableOpacity style={styles.zoomClose} onPress={() => setZoomPhoto(false)}>
             <Text style={styles.zoomCloseText}>✕</Text>
           </TouchableOpacity>
-          {selected && photoUrl(selected.photo_url) && (
-            <Image source={{ uri: photoUrl(selected.photo_url) }} style={styles.zoomImage} resizeMode="contain" />
-          )}
+          {selected && (() => {
+            const photos = (selected.photo_urls && selected.photo_urls.length
+              ? selected.photo_urls : [selected.photo_url]).filter(Boolean);
+            const current = photos[Math.min(photoIndex, photos.length - 1)];
+            return current ? (
+              <Image source={{ uri: photoUrl(current) }} style={styles.zoomImage} resizeMode="contain" />
+            ) : null;
+          })()}
         </TouchableOpacity>
       </Modal>
 
@@ -386,22 +623,43 @@ export default function MarketScreen() {
         <View style={styles.modalOverlay}>
           <View style={styles.detailBox}>
             <ScrollView contentContainerStyle={{ paddingBottom: 8 }}>
-              <Text style={styles.createTitle}>New Listing</Text>
-              <TouchableOpacity style={styles.photoBox} onPress={takePhoto} activeOpacity={0.8}>
-                {cPhoto ? (
-                  <Image source={{ uri: cPhoto }} style={styles.photoPreview} resizeMode="cover" />
-                ) : (
-                  <>
-                    <Text style={styles.photoBoxCam}>📷</Text>
-                    <Text style={styles.photoBoxT1}>Tap to take a photo</Text>
-                    <Text style={styles.photoBoxT2}>1 photo per listing</Text>
-                  </>
-                )}
-              </TouchableOpacity>
-              <Text style={styles.camNote}>📷 Camera only — no gallery uploads, so buyers know every listing is real.</Text>
+            <Text style={styles.createTitle}>{editing ? 'Edit Listing' : 'New Listing'}</Text>
+            {(() => {
+              const existingPhotos = editing
+                ? (editing.photo_urls && editing.photo_urls.length ? editing.photo_urls : [editing.photo_url]).filter(Boolean)
+                : [];
+              const total = existingPhotos.length + cPhotos.length;
+              return (
+                <>
+                  <View style={styles.photoStrip}>
+                    {existingPhotos.map((p, i) => (
+                      <Image key={'existing' + i} source={{ uri: photoUrl(p) }} style={styles.thumb} resizeMode="cover" />
+                    ))}
+                    {cPhotos.map((uri, i) => (
+                      <View key={'new' + i} style={styles.thumbWrap}>
+                        <Image source={{ uri }} style={styles.thumb} resizeMode="cover" />
+                        <TouchableOpacity style={styles.thumbX}
+                          onPress={() => setCPhotos(cPhotos.filter((_, j) => j !== i))}>
+                          <Text style={styles.thumbXText}>✕</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                    {total < 5 && (
+                      <TouchableOpacity style={styles.addTile} onPress={takePhoto} activeOpacity={0.8}>
+                        <Text style={styles.addTileCam}>📷</Text>
+                        <Text style={styles.addTileText}>{total === 0 ? 'Take a photo' : 'Add photo'}</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  <Text style={styles.camNote}>{total} of 5 photos — 📷 camera only, no gallery uploads, so buyers know every listing is real.</Text>
+                </>
+              );
+            })()}
               <Text style={styles.flabel}>Title</Text>
               <TextInput style={styles.field} placeholder="What are you selling?"
-                placeholderTextColor="#8e8e93" value={cTitle} onChangeText={setCTitle} maxLength={120} />
+                placeholderTextColor="#8e8e93" value={cTitle} maxLength={120}
+                onChangeText={(t) => { setCTitle(t); if (titleError) setTitleError(''); }} />
+              {titleError ? <Text style={styles.titleError}>{titleError}</Text> : null}
               <Text style={styles.flabel}>Price</Text>
               <TextInput style={styles.field} placeholder="$ 0" placeholderTextColor="#8e8e93"
                 value={cPrice} onChangeText={setCPrice} keyboardType="decimal-pad" />
@@ -433,7 +691,7 @@ export default function MarketScreen() {
                 placeholderTextColor="#8e8e93" value={cContact} onChangeText={setCContact} />
               <TouchableOpacity style={[styles.postBtn, posting && { opacity: 0.6 }]}
                 onPress={handlePost} disabled={posting} activeOpacity={0.85}>
-                <Text style={styles.postBtnText}>{posting ? 'Posting…' : 'Post Listing'}</Text>
+                <Text style={styles.postBtnText}>{posting ? (editing ? 'Saving…' : 'Posting…') : (editing ? 'Save Changes' : 'Post Listing')}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.cancelBtn} onPress={() => { setShowCreate(false); resetCreate(); }}>
                 <Text style={styles.cancelBtnText}>Cancel</Text>
@@ -491,6 +749,20 @@ const styles = StyleSheet.create({
   conditionError: { color: '#c0392b', fontSize: 13, marginTop: 4, marginBottom: 8 },
   condBadge: { alignSelf: 'flex-start', backgroundColor: '#d4af37', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginTop: 4 },
   condBadgeText: { fontSize: 12, fontWeight: '600', color: '#121212' },
+  viewRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 10, backgroundColor: '#1a1a1a' },
+  viewBtn: { flex: 1, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: '#3a3a3c', alignItems: 'center', backgroundColor: '#242426' },
+  viewBtnOn: { backgroundColor: '#d4af37', borderColor: '#d4af37' },
+  viewBtnText: { color: '#e8e8e8', fontWeight: '700', fontSize: 13.5 },
+  viewBtnTextOn: { color: '#121212' },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 5 },
+  statusChip: { borderRadius: 9, paddingHorizontal: 8, paddingVertical: 2.5 },
+  statusActive: { backgroundColor: '#1f3a24' },
+  statusSold: { backgroundColor: '#4a3a10' },
+  statusExpired: { backgroundColor: '#4a2323' },
+  statusText: { color: '#ffffff', fontSize: 11, fontWeight: '800' },
+  myMeta: { color: '#8e8e93', fontSize: 12 },
+  repostBtn: { backgroundColor: '#d4af37', marginHorizontal: 12, marginBottom: 12, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
+  repostBtnText: { color: '#121212', fontWeight: '800', fontSize: 14 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
@@ -512,6 +784,19 @@ const styles = StyleSheet.create({
   soldBtnText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },
   deleteBtn: { flex: 1, backgroundColor: 'transparent', borderWidth: 1, borderColor: '#5a2a2a', borderRadius: 10, padding: 13, alignItems: 'center' },
   deleteBtnText: { color: '#ff8a8a', fontWeight: '700', fontSize: 14 },
+  photoStrip: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginHorizontal: 18, marginTop: 4 },
+  thumbWrap: { position: 'relative' },
+  thumb: { width: 76, height: 76, borderRadius: 10, backgroundColor: '#2c2c2e' },
+  thumbX: { position: 'absolute', top: -6, right: -6, width: 22, height: 22, borderRadius: 11, backgroundColor: '#5a2a2a', alignItems: 'center', justifyContent: 'center' },
+  thumbXText: { color: '#ff8a8a', fontSize: 11, fontWeight: '800' },
+  addTile: { width: 76, height: 76, borderRadius: 10, borderWidth: 2, borderStyle: 'dashed', borderColor: '#d4af37', alignItems: 'center', justifyContent: 'center', backgroundColor: '#1a1a1a' },
+  addTileCam: { fontSize: 20 },
+  addTileText: { color: '#d4af37', fontWeight: '700', fontSize: 10.5, marginTop: 2, textAlign: 'center' },
+  photoCount: { position: 'absolute', right: 14, bottom: 12, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },
+  photoCountText: { color: '#fff', fontSize: 12.5, fontWeight: '700' },
+  editBtn: { flex: 1, backgroundColor: '#2c2c2e', borderRadius: 10, padding: 13, alignItems: 'center' },
+  editBtnText: { color: '#fff', fontWeight: '700', fontSize: 14 },
+  titleError: { color: '#ff8a8a', fontSize: 13, marginHorizontal: 18, marginTop: 6 },
   closeBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 14, alignItems: 'center', marginTop: 14 },
   closeBtnText: { color: '#121212', fontWeight: '800', fontSize: 15 },
   createTitle: { color: '#fff', fontSize: 20, fontWeight: '800', padding: 18, paddingBottom: 6 },
