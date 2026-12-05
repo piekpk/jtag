@@ -332,6 +332,18 @@ export default function MarketScreen() {
     }
   };
 
+  const messageSeller = (l) => {
+    setSelected(null);
+    router.push({
+      pathname: '/(tabs)/chat',
+      params: {
+        dmUserId: String(l.user_id),
+        dmName: l.seller_name || 'Seller',
+        draft: `Hi, is "${l.title}" still available?`,
+      },
+    });
+  };
+  
   const openSellerRig = (l) => {
     if (!l.seller_has_rig) return;
     if (l.seller_rig_private) {
@@ -637,6 +649,11 @@ export default function MarketScreen() {
                   )}
                   <Text style={styles.contactLabel}>CONTACT</Text>
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
+                  {!isMineSelected && (
+                    <TouchableOpacity style={styles.messageBtn} onPress={() => messageSeller(selected)}>
+                      <Text style={styles.messageBtnText}>Message Seller</Text>
+                    </TouchableOpacity>
+                  )}
                   {isMineSelected && (
                     <View style={styles.ownerBtns}>
                       {!selected.is_sold && (
@@ -822,6 +839,8 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  messageBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
+  messageBtnText: { color: '#121212', fontWeight: '700', fontSize: 14 },
   sellerLink: { fontSize: 14, fontWeight: '600', color: '#d4af37', textDecorationLine: 'underline', marginTop: 2 },
   distText: { fontSize: 12, color: '#8e8e93', marginTop: 2 },
   locPrompt: { fontSize: 13, color: '#8e8e93', textAlign: 'center', marginVertical: 10 },
