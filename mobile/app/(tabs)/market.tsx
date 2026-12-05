@@ -576,8 +576,6 @@ export default function MarketScreen() {
                   {!!selected.condition && (
                     <View style={styles.condBadge}><Text style={styles.condBadgeText}>{selected.condition}</Text></View>
                   )}
-                  )}
-                  <Text style={styles.detailDesc}>{selected.description}</Text>
                   <Text style={styles.contactLabel}>CONTACT</Text>
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
                   {isMineSelected && (
