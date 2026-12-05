@@ -146,5 +146,14 @@ export const deleteListing = (id) =>
 export const markListingSold = (id, sold = true) =>
   reqJson(`/marketplace/${id}/sold?sold=${sold ? 'true' : 'false'}`, { method: 'POST' });
 
+export const REPORT_REASONS = ['Scam', 'Inappropriate', 'Spam', 'Other'];
+
+export const reportListing = (id, reason, note = '') =>
+  reqJson(`/marketplace/${id}/report`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reason, note }),
+  });
+
 export const repostListing = (id) =>
   reqJson(`/marketplace/${id}/repost`, { method: 'POST' });

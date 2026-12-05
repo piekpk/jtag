@@ -10,7 +10,7 @@ import * as Location from 'expo-location';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
-  listMyListings, repostListing, photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS,
+  listMyListings, repostListing, photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS, reportListing, REPORT_REASONS,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -92,6 +92,10 @@ export default function MarketScreen() {
   const [myUserId, setMyUserId] = useState(null);
   const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [showReport, setShowReport] = useState(false);
+  const [reportReason, setReportReason] = useState('Scam');
+  const [reportNote, setReportNote] = useState('');
+  const [reporting, setReporting] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [photoIndex, setPhotoIndex] = useState(0);
@@ -332,6 +336,26 @@ export default function MarketScreen() {
     }
   };
 
+  const handleReport = async () => {
+    if (!selected) return;
+    setReporting(true);
+    try {
+      await reportListing(selected.id, reportReason, reportNote.trim());
+      setShowReport(false);
+      setSelected(null);
+      load();
+      showAlert('Report submitted', "Thanks - we'll review this listing");
+    } catch (e) {
+      setShowReport(false);
+      let msg = e.message;
+      try { const j = JSON.parse(msg); if (j.detail) msg = j.detail; } catch (_) {}
+      showAlert('Report', msg.includes('already reported')
+        ? "You've already reported this listing" : msg);
+    } finally {
+      setReporting(false);
+    }
+  };
+  
   const messageSeller = (l) => {
     setSelected(null);
     router.push({
@@ -649,11 +673,14 @@ export default function MarketScreen() {
                   )}
                   <Text style={styles.contactLabel}>CONTACT</Text>
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
-                  {!isMineSelected && (
-                    <TouchableOpacity style={styles.messageBtn} onPress={() => messageSeller(selected)}>
-                      <Text style={styles.messageBtnText}>Message Seller</Text>
-                    </TouchableOpacity>
-                  )}
+                  {!isMineSelected && (<>
+                  <TouchableOpacity style={styles.reportBtn} onPress={() => { setReportReason('Scam'); setReportNote(''); setShowReport(true); }}>
+                    <Text style={styles.reportBtnText}>Report this listing</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.messageBtn} onPress={() => messageSeller(selected)}>
+                    <Text style={styles.messageBtnText}>Message Seller</Text>
+                  </TouchableOpacity>
+                  </>)}
                   {isMineSelected && (
                     <View style={styles.ownerBtns}>
                       {!selected.is_sold && (
@@ -677,6 +704,36 @@ export default function MarketScreen() {
                 </View>
               )}
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+      
+      <Modal visible={showReport} animationType="slide" transparent
+        onRequestClose={() => setShowReport(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.detailBox}>
+            <View style={styles.detailBody}>
+              <Text style={styles.detailTitle}>Report this listing</Text>
+              <Text style={styles.flabel}>Reason</Text>
+              <View style={styles.catWrap}>
+                {REPORT_REASONS.map((r) => (
+                  <TouchableOpacity key={r} style={[styles.chip, reportReason === r && styles.chipOn]}
+                    onPress={() => setReportReason(r)}>
+                    <Text style={[styles.chipText, reportReason === r && styles.chipTextOn]}>{r}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <Text style={styles.flabel}>Note (optional)</Text>
+              <TextInput style={[styles.field, { marginHorizontal: 0 }]}
+                placeholder="Anything moderators should know?"
+                placeholderTextColor="#8e8e93" value={reportNote} onChangeText={setReportNote} />
+              <TouchableOpacity style={[styles.postBtn, { marginHorizontal: 0 }]} onPress={handleReport} disabled={reporting}>
+                <Text style={styles.postBtnText}>{reporting ? 'Sending…' : 'Submit report'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.closeBtn} onPress={() => setShowReport(false)}>
+                <Text style={styles.closeBtnText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
@@ -839,6 +896,8 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  reportBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
+  reportBtnText: { color: '#121212', fontWeight: '700', fontSize: 14 },
   messageBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
   messageBtnText: { color: '#121212', fontWeight: '700', fontSize: 14 },
   sellerLink: { fontSize: 14, fontWeight: '600', color: '#d4af37', textDecorationLine: 'underline', marginTop: 2 },

@@ -21,7 +21,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
-from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
+from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
 from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
@@ -2592,6 +2592,9 @@ def cancel_trade(trade_id: int, db: Session = Depends(get_db),
 
 
 # --- Marketplace ---
+REPORT_REASONS = ["Scam", "Inappropriate", "Spam", "Other"]
+REPORT_HIDE_THRESHOLD = 3
+
 LISTING_CONDITIONS = ["New", "Like-new", "Used", "For parts"]
 
 MAX_LISTING_PHOTOS = 5
@@ -2620,7 +2623,6 @@ def _save_listing_photo(listing_id: int, photo: UploadFile, data: bytes) -> str:
     with open(os.path.join(UPLOAD_DIR, "marketplace", filename), "wb+") as f:
         f.write(data)
     return f"/uploads/marketplace/{filename}"
-
 
 def _listing_dict(db: Session, l: MarketListing) -> dict:
     seller = db.query(User).filter(User.id == l.user_id).first()
@@ -2708,6 +2710,11 @@ def list_marketplace(q: str = None, category: str = None, condition: str = None,
                      db: Session = Depends(get_db),
                      current_user: User = Depends(get_current_user)):
     query = db.query(MarketListing)
+    report_counts = (db.query(ListingReport.listing_id, func.count(ListingReport.id))
+                     .group_by(ListingReport.listing_id).all())
+    hidden_ids = [lid for lid, n in report_counts if n >= REPORT_HIDE_THRESHOLD]
+    if hidden_ids:
+        query = query.filter(~MarketListing.id.in_(hidden_ids))
     if not include_sold:
         query = query.filter(MarketListing.is_sold == False)  # noqa: E712
     if not include_expired:
@@ -2796,6 +2803,36 @@ def mark_listing_sold(listing_id: int, sold: bool = True,
     l.is_sold = sold
     db.commit()
     return _listing_dict(db, l)
+
+class ListingReportCreate(BaseModel):
+    reason: str
+    note: str | None = None
+
+
+@app.post("/marketplace/{listing_id}/report")
+def report_listing(listing_id: int, report: ListingReportCreate,
+                   db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
+    if not l:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    if l.user_id == current_user.id:
+        raise HTTPException(status_code=400, detail="You can't report your own listing")
+    if report.reason not in REPORT_REASONS:
+        raise HTTPException(status_code=400, detail="Invalid report reason")
+    existing = (db.query(ListingReport)
+                .filter(ListingReport.listing_id == listing_id,
+                        ListingReport.reporter_id == current_user.id).first())
+    if existing:
+        raise HTTPException(status_code=400, detail="You've already reported this listing")
+    db.add(ListingReport(listing_id=listing_id, reporter_id=current_user.id,
+                         reason=report.reason,
+                         note=(report.note or "").strip() or None))
+    db.commit()
+    count = db.query(ListingReport).filter(ListingReport.listing_id == listing_id).count()
+    return {"reported": True, "report_count": count,
+            "hidden": count >= REPORT_HIDE_THRESHOLD}
+
 
 @app.post("/marketplace/{listing_id}/repost")
 def repost_listing(listing_id: int, db: Session = Depends(get_db),
@@ -3469,12 +3506,21 @@ def admin_marketplace_queue(limit: int = 20, db: Session = Depends(get_db),
     """Newest marketplace listings with seller email, for quick moderation."""
     limit = max(1, min(limit, 50))
     out = []
-    for l in db.query(MarketListing).order_by(MarketListing.id.desc()).limit(limit).all():
+    for l in db.query(MarketListing).order_by(MarketListing.id.desc()).all():
         d = _listing_dict(db, l)
         seller = db.query(User).filter(User.id == l.user_id).first()
         d["seller_email"] = seller.email if seller else None
+        reports = (db.query(ListingReport)
+                    .filter(ListingReport.listing_id == l.id)
+                    .order_by(ListingReport.created_at.asc()).all())
+        d["report_count"] = len(reports)
+        d["reports"] = [{"reason": r.reason, "note": r.note,
+                         "reporter_id": r.reporter_id,
+                         "created_at": r.created_at.isoformat() if r.created_at else None}
+                        for r in reports]
         out.append(d)
-    return {"listings": out}
+    out.sort(key=lambda d: d["report_count"], reverse=True)
+    return {"listings": out[:limit]}
 
 
 @app.get("/admin/users/lookup")

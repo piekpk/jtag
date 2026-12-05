@@ -167,6 +167,17 @@ class MarketListing(Base):
     is_sold = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
+class ListingReport(Base):
+    """A user's flag on a marketplace listing, for the moderation queue."""
+    __tablename__ = "listing_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    listing_id = Column(Integer, index=True, nullable=False)
+    reporter_id = Column(Integer, index=True, nullable=False)
+    reason = Column(String(60), nullable=False)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
 class Notification(Base):
     """In-app notification inbox entries (ducked, etc.). Push mirrors via Expo."""
     __tablename__ = "notifications"
