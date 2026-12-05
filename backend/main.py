@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
 from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
-from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, RigCreate, RigResponse
+from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
 import profanity
@@ -173,6 +173,7 @@ def _ensure_x_id_column():
     finally:
         conn.close()
 
+
 def _ensure_listing_offer_columns():
     """Lightweight migration: add market_listings.is_obo /
     accepts_trades for Story 3.6."""
@@ -186,6 +187,30 @@ def _ensure_listing_offer_columns():
             conn.execute("ALTER TABLE market_listings ADD COLUMN accepts_trades BOOLEAN DEFAULT 0")
             print("Migration: added market_listings.accepts_trades column.")
         conn.commit()
+    finally:
+        conn.close()
+
+def _ensure_listing_condition_column():
+    """Lightweight migration: add market_listings.condition for Story 3.5."""
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(market_listings)")]
+        if "condition" not in cols:
+            conn.execute("ALTER TABLE market_listings ADD COLUMN condition TEXT")
+            conn.commit()
+            print("Migration: added market_listings.condition column.")
+    finally:
+        conn.close()
+
+def _ensure_listing_photos_column():
+    """Lightweight migration: add market_listings.photo_urls to DBs created before it existed."""
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(market_listings)")]
+        if "photo_urls" not in cols:
+            conn.execute("ALTER TABLE market_listings ADD COLUMN photo_urls JSON")
+            conn.commit()
+            print("Migration: added market_listings.photo_urls column.")
     finally:
         conn.close()
 
@@ -266,6 +291,8 @@ _ensure_google_sub_column()
 _ensure_facebook_id_column()
 _ensure_x_id_column()
 _ensure_listing_offer_columns()
+_ensure_listing_condition_column()
+_ensure_listing_photos_column()
 _install_duck_sprites()
 _bootstrap_admins()
 
@@ -629,6 +656,10 @@ def get_profile(user_id: int, db: Session = Depends(get_db), current_user: User 
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    # Story 1.8: a private profile is locked to everyone but its owner.
+    # The whole payload is withheld so no modification data can leak.
+    if (user.settings or {}).get("private") is True and current_user.id != user_id:
+        raise HTTPException(status_code=403, detail="This rig profile is private")
     return user
 
 def _require_clean_profile_settings(settings: dict) -> None:
@@ -636,9 +667,15 @@ def _require_clean_profile_settings(settings: dict) -> None:
     if not isinstance(settings, dict):
         return
     texts = []
-    for key in ("ownerName", "vehicleTitle", "mods"):
+    for key in ("ownerName", "vehicleTitle"):
         if settings.get(key):
             texts.append(settings[key])
+    mods = settings.get("mods")
+    if isinstance(mods, str) and mods:
+        texts.append(mods)
+    elif isinstance(mods, list):
+        texts.extend(item["name"] for item in mods
+                     if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"])
     specs = settings.get("specs")
     if isinstance(specs, dict):
         texts.extend(v for v in specs.values() if isinstance(v, str) and v)
@@ -681,6 +718,41 @@ def _valid_social_url(platform: str, url: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in domains)
 
 
+# Story 1.4: structured per-item mods. Each mod is {id, category, name}.
+# The category list is the dropdown the app offers; ids are stable so
+# 1.5 (edit) and 1.6 (remove) can address individual items.
+MOD_CATEGORIES = (
+    "Suspension", "Armor", "Lighting", "Wheels & Tires", "Engine",
+    "Exterior", "Interior", "Recovery", "Other",
+)
+
+
+def _validate_mod_items(mods) -> list:
+    """Validate the mods array, normalizing items to {id, category, name}."""
+    if not isinstance(mods, list):
+        raise HTTPException(status_code=400, detail="Mods must be an array.")
+    validated = []
+    for item in mods:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="Each mod must have a category and a name.")
+        category = item.get("category")
+        if category not in MOD_CATEGORIES:
+            raise HTTPException(status_code=400, detail="Unknown mod category.")
+        name = item.get("name")
+        if not isinstance(name, str):
+            raise HTTPException(status_code=400, detail="Each mod must have a name.")
+        name = name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Each mod must have a name.")
+        if len(name) > 100:
+            raise HTTPException(status_code=400, detail="Mod names must be 100 characters or fewer.")
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            item_id = uuid4().hex
+        validated.append({"id": item_id, "category": category, "name": name})
+    return validated
+
+
 @app.patch("/users/{user_id}/profile", response_model=UserProfileResponse)
 def update_profile(user_id: int, profile_data: UserProfileUpdate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     require_self(user_id, current_user)
@@ -708,10 +780,8 @@ def update_profile(user_id: int, profile_data: UserProfileUpdate, db: Session = 
                 if isinstance(v, str) and len(v) > 30:
                     raise HTTPException(status_code=400, detail="Spec values must be 30 characters or fewer.")
         mods = profile_data.settings.get("mods") if isinstance(profile_data.settings, dict) else None
-        if isinstance(mods, str) and re.search(r"(.)\1{5,}", mods):
-            raise HTTPException(status_code=400, detail="Mods can't repeat the same character more than 5 times in a row.")
-        if isinstance(mods, str) and len(mods) > 500:
-            raise HTTPException(status_code=400, detail="Mods must be 500 characters or fewer.")
+        if mods is not None:
+            profile_data.settings["mods"] = _validate_mod_items(mods)
         # Merge, don't replace: the app only sends the fields it edits, and
         # server-managed keys (duckCount, ...) must survive a profile save.
         merged = dict(user.settings or {})
@@ -720,6 +790,35 @@ def update_profile(user_id: int, profile_data: UserProfileUpdate, db: Session = 
     db.commit()
     db.refresh(user)
     return user
+
+
+# Story 1.3: delete the vehicle profile (the rig data on the user
+# profile), not the account. Owner name, social links, discoverable
+# flag, and duck showcase survive; the account itself is untouched.
+# Uploaded photo files are left on disk, matching the existing upload
+# behavior, which orphans replaced photos rather than deleting them.
+_VEHICLE_PROFILE_KEYS = ("vehicleTitle", "specs", "mods", "photos", "coverPhoto")
+
+
+@app.delete("/users/{user_id}/rig")
+def delete_vehicle_profile(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    require_self(user_id, current_user)
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    settings = dict(user.settings or {})
+    for key in _VEHICLE_PROFILE_KEYS:
+        settings.pop(key, None)
+    user.settings = settings
+    user.profile_picture_url = None
+    # Reactions pointed at the rig's photo slots; drop them with the rig.
+    db.query(PhotoReaction).filter(PhotoReaction.photo_owner_id == user_id).delete()
+    db.commit()
+    db.refresh(user)
+
+    return {"message": "Vehicle profile deleted", "settings": user.settings, "profile_picture_url": user.profile_picture_url}
+
 
 # --- Photo likes & reactions ---
 @app.get("/users/{user_id}/photos/reactions")
@@ -781,26 +880,53 @@ def react_to_photo(user_id: int, photo_index: int, reaction: ReactionCreate,
     return {"status": status, "counts": counts, "mine": mine, "milestones_completed": done}
 
 
+# Story 1.2: profile-photo validation. JPG/PNG only, strict 5MB limit.
+# Format is checked from the file's magic bytes, not the client-supplied
+# content type (the app sends image/jpg for .jpg files) and not the
+# extension alone (a renamed .pdf would otherwise pass).
+MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
+_PROFILE_PHOTO_MAGIC = {
+    "jpg": b"\xff\xd8\xff",
+    "jpeg": b"\xff\xd8\xff",
+    "png": b"\x89PNG\r\n\x1a\n",
+}
+
+
+def _validate_profile_photo(data: bytes, filename: str) -> str:
+    """Validate a profile-photo upload (Story 1.2). Returns the safe extension."""
+    if len(data) > MAX_PROFILE_PHOTO_BYTES:
+        raise HTTPException(status_code=400, detail="File size exceeds 5MB limit")
+    ext = (filename or "").rsplit(".", 1)[-1].lower() if "." in (filename or "") else ""
+    magic = _PROFILE_PHOTO_MAGIC.get(ext)
+    if magic is None or not data.startswith(magic):
+        raise HTTPException(status_code=400, detail="Invalid file format. Please upload a JPG or PNG")
+    return ext
+
+
 @app.post("/users/{user_id}/profile-picture")
 def upload_profile_picture(user_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     require_self(user_id, current_user)
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    
-    os.makedirs(os.path.join(UPLOAD_DIR, "profiles"), exist_ok=True)
 
-    file_extension = file.filename.split(".")[-1]
+    # Read at most 1 byte past the limit so an oversized upload is
+    # rejected before anything is written to disk.
+    data = file.file.read(MAX_PROFILE_PHOTO_BYTES + 1)
+    file_extension = _validate_profile_photo(data, file.filename or "")
+
+    os.makedirs(os.path.join(UPLOAD_DIR, "profiles"), exist_ok=True)
     unique_filename = f"user_{user_id}_{uuid4().hex}.{file_extension}"
     file_location = os.path.join(UPLOAD_DIR, "profiles", unique_filename)
-    
+
     with open(file_location, "wb+") as file_object:
-        shutil.copyfileobj(file.file, file_object)
-        
+        file_object.write(data)
+
     user.profile_picture_url = f"/uploads/profiles/{unique_filename}"
     db.commit()
-    
+
     return {"message": "Profile picture updated", "url": user.profile_picture_url}
+
 
 @app.post("/users/{user_id}/duck")
 def duck_user_rig(user_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -1787,7 +1913,10 @@ class DropCreate(BaseModel):
     radius_m: float = 200.0
     duration_hours: float = 2.0
     max_claims: int = 5
-    label: str = None
+    # Required for user drops, but kept Optional here so a missing/blank label
+    # fails in the endpoint with a plain "Label can't be blank" instead of
+    # Pydantic's raw 422.
+    label: Optional[str] = None
 
 
 class DropClaimCreate(BaseModel):
@@ -1807,11 +1936,12 @@ def create_drop(payload: DropCreate, background_tasks: BackgroundTasks,
     if active >= MAX_ACTIVE_DROPS_PER_USER:
         raise HTTPException(status_code=400, detail="You already have 3 active drops")
     claims = max(1, min(payload.max_claims, 500))
-    label = (payload.label or "").strip() or None
-    if label and len(label) > 80:
+    label = (payload.label or "").strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Label can't be blank")
+    if len(label) > 80:
         raise HTTPException(status_code=400, detail="Drop label too long (max 80 characters)")
-    if label:
-        _require_clean(label)
+    _require_clean(label)
     # Drops are stocked from the creator's inventory: 1 duck per claim.
     # No minting — a legendary drop costs legendary ducks.
     _ensure_starter_ducks(db, current_user.id)
@@ -2441,25 +2571,64 @@ def cancel_trade(trade_id: int, db: Session = Depends(get_db),
 
 
 # --- Marketplace ---
+LISTING_CONDITIONS = ["New", "Like-new", "Used", "For parts"]
+
+MAX_LISTING_PHOTOS = 5
+
+
+def _photo_urls(l: MarketListing) -> list:
+    urls = list(l.photo_urls or [])
+    if not urls and l.photo_url:
+        urls = [l.photo_url]
+    return urls
+
+
+def _read_validated_photo(photo: UploadFile) -> bytes:
+    if not photo.content_type or not photo.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Photo must be an image")
+    data = photo.file.read(10 * 1024 * 1024 + 1)
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Photo must be 10MB or less")
+    return data
+
+
+def _save_listing_photo(listing_id: int, photo: UploadFile, data: bytes) -> str:
+    os.makedirs(os.path.join(UPLOAD_DIR, "marketplace"), exist_ok=True)
+    ext = re.sub(r"[^a-z0-9]", "", ((photo.filename or "jpg").split(".")[-1].lower()[:5])) or "jpg"
+    filename = f"listing_{listing_id}_{uuid4().hex}.{ext}"
+    with open(os.path.join(UPLOAD_DIR, "marketplace", filename), "wb+") as f:
+        f.write(data)
+    return f"/uploads/marketplace/{filename}"
+
+
 def _listing_dict(db: Session, l: MarketListing) -> dict:
     return {
         "id": l.id, "user_id": l.user_id,
         "seller_name": _owner_name(db, l.user_id),
-        "photo_url": l.photo_url, "title": l.title, "price": l.price,
+        "photo_url": l.photo_url, "photo_urls": _photo_urls(l),
+        "title": l.title, "price": l.price,
         "description": l.description, "contact_info": l.contact_info,
         "category": l.category, "is_sold": l.is_sold,
         "is_obo": l.is_obo,
         "accepts_trades": l.accepts_trades,
+        "condition": l.condition,
         "created_at": l.created_at.isoformat() if l.created_at else None,
     }
 
+LISTING_EXPIRY_DAYS = 30
+
+
+def _listing_expired(l: MarketListing) -> bool:
+    if not l.created_at:
+        return False
+    return l.created_at < datetime.utcnow() - timedelta(days=LISTING_EXPIRY_DAYS)
 
 @app.post("/marketplace")
-def create_listing(photo: UploadFile = File(...), title: str = Form(...),
-                   price: float = Form(0.0), description: str = Form(...),
-                   contact_info: str = Form(...), category: str = Form("Other"),
-                   is_obo: bool = Form(False),
-                   accepts_trades: bool = Form(False),
+def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = File(None),
+                   title: str = Form(...), price: float = Form(0.0),
+                   description: str = Form(...), contact_info: str = Form(...),
+                   category: str = Form("Other"), condition: str = Form(None),
+                   is_obo: bool = Form(False), accepts_trades: bool = Form(False),
                    db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     title = (title or "").strip()
@@ -2476,32 +2645,37 @@ def create_listing(photo: UploadFile = File(...), title: str = Form(...),
     _require_clean(title, description, contact_info)
     if price < 0:
         raise HTTPException(status_code=400, detail="Price cannot be negative")
-    if not photo.content_type or not photo.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Photo must be an image")
-    photo_data = photo.file.read(10 * 1024 * 1024 + 1)
-    if len(photo_data) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="Photo must be 10MB or less")
+    if not condition:
+        raise HTTPException(status_code=400, detail="Item condition is required")
+    if condition not in LISTING_CONDITIONS:
+        raise HTTPException(status_code=400, detail="Invalid condition")
+    # "photo" is the legacy single-photo field; "photos" carries up to 5.
+    uploads = ([photo] if photo is not None else []) + (photos or [])
+    if not uploads:
+        raise HTTPException(status_code=400, detail="Photo required")
+    if len(uploads) > MAX_LISTING_PHOTOS:
+        raise HTTPException(status_code=400, detail="Maximum 5 photos per listing")
+    # Validate every photo before anything is written or saved.
+    photo_datas = [_read_validated_photo(p) for p in uploads]
     listing = MarketListing(
         user_id=current_user.id, photo_url="", title=title, price=price,
         description=description, contact_info=contact_info,
         category=(category or "Other").strip() or "Other",
-        is_obo=is_obo, accepts_trades=accepts_trades)
+        condition=condition, is_obo=is_obo, accepts_trades=accepts_trades)
     db.add(listing)
     db.commit()
     db.refresh(listing)
-    os.makedirs(os.path.join(UPLOAD_DIR, "marketplace"), exist_ok=True)
-    ext = re.sub(r"[^a-z0-9]", "", ((photo.filename or "jpg").split(".")[-1].lower()[:5])) or "jpg"
-    filename = f"listing_{listing.id}_{uuid4().hex}.{ext}"
-    with open(os.path.join(UPLOAD_DIR, "marketplace", filename), "wb+") as f:
-        f.write(photo_data)
-    listing.photo_url = f"/uploads/marketplace/{filename}"
+    urls = [_save_listing_photo(listing.id, p, d) for p, d in zip(uploads, photo_datas)]
+    listing.photo_url = urls[0]
+    listing.photo_urls = urls
     db.commit()
     db.refresh(listing)
     return _listing_dict(db, listing)
 
 
 @app.get("/marketplace")
-def list_marketplace(q: str = None, category: str = None, include_sold: bool = False,
+def list_marketplace(q: str = None, category: str = None, condition: str = None, include_sold: bool = False,
+                     include_expired: bool = False,
                      seller_id: int = None,
                      limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db),
@@ -2509,10 +2683,15 @@ def list_marketplace(q: str = None, category: str = None, include_sold: bool = F
     query = db.query(MarketListing)
     if not include_sold:
         query = query.filter(MarketListing.is_sold == False)  # noqa: E712
+    if not include_expired:
+        cutoff = datetime.utcnow() - timedelta(days=LISTING_EXPIRY_DAYS)
+        query = query.filter(MarketListing.created_at >= cutoff)
     if seller_id:
         query = query.filter(MarketListing.user_id == seller_id)
     if category and category.lower() != "all":
         query = query.filter(MarketListing.category == category)
+    if condition:
+        query = query.filter(MarketListing.condition == condition)
     if q and q.strip():
         like = f"%{q.strip()}%"
         query = query.filter(or_(MarketListing.title.ilike(like),
@@ -2545,10 +2724,9 @@ def _listing_or_403(db: Session, listing_id: int, current_user: User) -> MarketL
 def delete_listing(listing_id: int, db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     l = _listing_or_403(db, listing_id, current_user)
-    if l.photo_url:
+    for url in _photo_urls(l):
         try:
-            os.remove(os.path.join(UPLOAD_DIR, "marketplace",
-                                   os.path.basename(l.photo_url)))
+            os.remove(os.path.join(UPLOAD_DIR, "marketplace", os.path.basename(url)))
         except OSError:
             pass
     db.delete(l)
@@ -2565,6 +2743,68 @@ def mark_listing_sold(listing_id: int, sold: bool = True,
     db.commit()
     return _listing_dict(db, l)
 
+@app.post("/marketplace/{listing_id}/repost")
+def repost_listing(listing_id: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    if l.is_sold:
+        raise HTTPException(status_code=400, detail="Sold listings can't be reposted")
+    if not _listing_expired(l):
+        raise HTTPException(status_code=400, detail="Listing has not expired yet")
+    l.created_at = datetime.utcnow()
+    db.commit()
+    db.refresh(l)
+    return _listing_dict(db, l)
+
+
+@app.put("/marketplace/{listing_id}")
+def update_listing(listing_id: int, photo: UploadFile = File(None),
+                   photos: List[UploadFile] = File(None),
+                   title: str = Form(...), price: float = Form(0.0),
+                   description: str = Form(...), contact_info: str = Form(...),
+                   category: str = Form("Other"), db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    if l.is_sold:
+        raise HTTPException(status_code=400, detail="Sold listings can't be edited")
+    title = (title or "").strip()
+    description = (description or "").strip()
+    contact_info = (contact_info or "").strip()
+    if not title or not description or not contact_info:
+        raise HTTPException(status_code=400, detail="Title, description, and contact info are required")
+    if len(title) > 120:
+        raise HTTPException(status_code=400, detail="Title too long (120 chars max)")
+    if len(description) > 1000:
+        raise HTTPException(status_code=400, detail="Description too long (1000 chars max)")
+    if len(contact_info) > 120:
+        raise HTTPException(status_code=400, detail="Contact info too long (120 chars max)")
+    _require_clean(title, description, contact_info)
+    if price < 0:
+        raise HTTPException(status_code=400, detail="Price cannot be negative")
+
+    # Photos are optional on edit: none sent -> keep the existing ones.
+    # Any sent are appended, up to the 5-photo cap.
+    uploads = ([photo] if photo is not None else []) + (photos or [])
+    existing_urls = _photo_urls(l)
+    if len(existing_urls) + len(uploads) > MAX_LISTING_PHOTOS:
+        raise HTTPException(status_code=400, detail="Maximum 5 photos per listing")
+    photo_datas = [_read_validated_photo(p) for p in uploads]
+
+    l.title = title
+    l.price = price
+    l.description = description
+    l.contact_info = contact_info
+    l.category = (category or "Other").strip() or "Other"
+
+    if uploads:
+        new_urls = [_save_listing_photo(l.id, p, d) for p, d in zip(uploads, photo_datas)]
+        l.photo_urls = existing_urls + new_urls
+        l.photo_url = l.photo_urls[0]
+
+    db.commit()
+    db.refresh(l)
+
+    return _listing_dict(db, l)
 
 # --- Admin web panel ---
 # Single-page admin UI served at /admin. Sign in with an admin account;
@@ -3698,6 +3938,52 @@ def list_squads(q: Optional[str] = None, mine: bool = False,
     ) for s in squads]
 
 
+# --- Squads: profile retrieval (S4.1, #48) ---
+@app.get("/squads/{squad_id}", response_model=SquadDetailResponse)
+def get_squad(squad_id: int, db: Session = Depends(get_db),
+              current_user: User = Depends(get_current_user)):
+    """Squad profile: squad fields + member list + the caller's role.
+
+    Private squads are members-only: a non-member gets 403 with no
+    member data, so the client can show its locked state. Public
+    squads are viewable by any signed-in user. Members are listed
+    leader first, then by join date.
+    """
+    squad = db.query(Squad).filter(Squad.id == squad_id).first()
+    if squad is None:
+        raise HTTPException(status_code=404, detail="Squad not found.")
+    my_membership = db.query(SquadMember).filter(
+        SquadMember.squad_id == squad.id,
+        SquadMember.user_id == current_user.id).first()
+    if squad.is_private and my_membership is None:
+        raise HTTPException(status_code=403, detail="This squad is private.")
+    rows = (db.query(SquadMember, User.profile_picture_url, User.settings)
+            .join(User, User.id == SquadMember.user_id)
+            .filter(SquadMember.squad_id == squad.id).all())
+    # Leader first, then oldest membership first.
+    rows.sort(key=lambda row: (row[0].role != "leader",
+                               row[0].joined_at or datetime.min))
+    members = [SquadMemberDetail(
+        user_id=m.user_id,
+        # The public display name the app already uses for a user:
+        # settings["ownerName"] (profile preview, nearby search),
+        # with the same "Fellow Jeeper" fallback. Never the email.
+        display_name=(settings.get("ownerName")
+                      if isinstance(settings, dict) else None)
+        or "Fellow Jeeper",
+        role=m.role, joined_at=m.joined_at,
+        profile_picture_url=picture_url,
+    ) for m, picture_url, settings in rows]
+    return SquadDetailResponse(
+        id=squad.id, name=squad.name, description=squad.description,
+        avatar_url=squad.avatar_url, created_by=squad.created_by,
+        is_private=squad.is_private, created_at=squad.created_at,
+        member_count=len(members),
+        my_role=my_membership.role if my_membership else None,
+        members=members,
+    )
+
+
 # --- Rigs (Epic 1) ---
 @app.post("/rigs", response_model=RigResponse)
 def create_rig(payload: RigCreate, db: Session = Depends(get_db),
@@ -3810,3 +4096,19 @@ def leave_squad(squad_id: int, db: Session = Depends(get_db),
     db.delete(mine)
     db.commit()
     return _squad_response(db, squad, current_user)
+
+
+@app.delete("/squads/{squad_id}")
+def delete_squad(squad_id: int, db: Session = Depends(get_db),
+                 current_user: User = Depends(get_current_user)):
+    """Delete a squad and all its memberships. Leader only (S2.8)."""
+    squad = _squad_or_404(db, squad_id)
+    mine = _membership(db, squad.id, current_user.id)
+    if not mine or mine.role != "leader":
+        raise HTTPException(status_code=403,
+                            detail="Only the squad leader can delete this squad.")
+    db.query(SquadMember).filter(
+        SquadMember.squad_id == squad.id).delete()
+    db.delete(squad)
+    db.commit()
+    return {"message": "Squad deleted."}
