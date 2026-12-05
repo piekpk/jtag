@@ -2677,6 +2677,7 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
 def list_marketplace(q: str = None, category: str = None, condition: str = None, include_sold: bool = False,
                      include_expired: bool = False,
                      seller_id: int = None,
+                     lat: float = None, lng: float = None,
                      limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db),
                      current_user: User = Depends(get_current_user)):
@@ -2699,7 +2700,20 @@ def list_marketplace(q: str = None, category: str = None, condition: str = None,
     total = query.count()
     rows = (query.order_by(MarketListing.created_at.desc())
             .limit(min(limit, 100)).offset(max(offset, 0)).all())
-    return {"total": total, "listings": [_listing_dict(db, l) for l in rows]}
+    listings = []
+    for l in rows:
+        d = _listing_dict(db, l)
+        seller = db.query(User).filter(User.id == l.user_id).first()
+        hidden = (not seller or seller.latitude is None
+                or seller.longitude is None
+                or (seller.settings or {}).get("discoverable") is False)
+        d["location_hidden"] = hidden
+        d["distance_miles"] = None
+        if not hidden and lat is not None and lng is not None:
+            d["distance_miles"] = round(
+                haversine(lat, lng, seller.latitude, seller.longitude) / 1609.34, 1)
+        listings.append(d)
+    return {"total": total, "listings": listings}
 
 
 @app.get("/marketplace/{listing_id}")

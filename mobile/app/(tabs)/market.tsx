@@ -6,6 +6,7 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Location from 'expo-location';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
@@ -93,6 +94,20 @@ export default function MarketScreen() {
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [photoIndex, setPhotoIndex] = useState(0);
   const [loadError, setLoadError] = useState(null);
+
+  const [buyerLoc, setBuyerLoc] = useState(null);
+  const [locDenied, setLocDenied] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted') { setLocDenied(true); return; }
+        const pos = await Location.getCurrentPositionAsync({});
+        setBuyerLoc({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      } catch (e) { setLocDenied(true); }
+    })();
+  }, []);
   const [view, setView] = useState('feed');
   const [myListings, setMyListings] = useState([]);
   const [myLoading, setMyLoading] = useState(false);
@@ -161,7 +176,7 @@ export default function MarketScreen() {
   const load = useCallback(async () => {
     try {
       setLoadError(null);
-      const data = await listMarketplace({ q: debouncedQ, category, condition: condFilter || undefined, });
+      const data = await listMarketplace({ q: debouncedQ, category, condition: condFilter || undefined, lat: buyerLoc?.lat, lng: buyerLoc?.lng });
       setListings(data.listings || []);
     } catch (e) {
       setLoadError(e.message || 'Could not load marketplace.');
@@ -169,7 +184,7 @@ export default function MarketScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [debouncedQ, category, condFilter]);
+  }, [debouncedQ, category, condFilter, buyerLoc]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
@@ -316,6 +331,13 @@ export default function MarketScreen() {
     }
   };
 
+  const distanceLabel = (l) => {
+    if (locDenied) return null;
+    if (l.location_hidden) return 'Location hidden';
+    if (l.distance_miles != null) return l.distance_miles < 1 ? '<1 mi away' : `${Math.round(l.distance_miles)} mi away`;
+    return null;
+  };
+  
   const handleRepost = async (l) => {
     try {
       await repostListing(l.id);
@@ -345,9 +367,12 @@ export default function MarketScreen() {
             <Text style={styles.price}>{formatPrice(l.price)}{l.is_obo ? ' OBO' : ''}</Text>
           </View>
           <Text style={styles.meta}>{l.seller_name} · {timeAgo(l.created_at)}</Text>
+
+          {distanceLabel(l) && l.user_id !== myUserId && <Text style={styles.distText}>{distanceLabel(l)}</Text>}
           {!!l.condition && (
             <View style={styles.condBadge}><Text style={styles.condBadgeText}>{l.condition}</Text></View>
           )}
+
           <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
           <View style={styles.sellerRow}>
             <View style={styles.avatar}>
@@ -469,33 +494,35 @@ export default function MarketScreen() {
       </ScrollView>
       )}
 
-<ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
-  {['', ...MARKET_CONDITIONS].map((c) => (
-    <TouchableOpacity key={c || 'all'} onPress={() => setCondFilter(c)}
-      style={[styles.chip, condFilter === c && styles.chipOn]}>
-      <Text style={[styles.chipText, condFilter === c && styles.chipTextOn]}>{c || 'All conditions'}</Text>
-    </TouchableOpacity>
-  ))}
-</ScrollView>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+        {['', ...MARKET_CONDITIONS].map((c) => (
+          <TouchableOpacity key={c || 'all'} onPress={() => setCondFilter(c)}
+            style={[styles.chip, condFilter === c && styles.chipOn]}>
+            <Text style={[styles.chipText, condFilter === c && styles.chipTextOn]}>{c || 'All conditions'}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
 
-{view === 'mine' ? (
-  myLoading ? (
-    <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
-  ) : myListings.length === 0 ? (
-    <View style={styles.center}>
-      <Text style={styles.empty}>No listings</Text>
-      <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
-        <Text style={styles.retryText}>Create listing</Text>
-      </TouchableOpacity>
-    </View>
-  ) : (
-    <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
-      refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
-        tintColor="#d4af37" colors={['#d4af37']} />}>
-      {visibleMine.map(renderMyCard)}
-    </ScrollView>
-  )
-) : loading ? (
+            {locDenied && <Text style={styles.locPrompt}>Enable location to see distances</Text>}
+
+      {view === 'mine' ? (
+        myLoading ? (
+          <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
+        ) : myListings.length === 0 ? (
+          <View style={styles.center}>
+            <Text style={styles.empty}>No listings</Text>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
+              <Text style={styles.retryText}>Create listing</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
+            refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
+              tintColor="#d4af37" colors={['#d4af37']} />}>
+            {visibleMine.map(renderMyCard)}
+          </ScrollView>
+        )
+      ) : loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
       ) : loadError ? (
         <View style={styles.center}>
@@ -763,6 +790,8 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  distText: { fontSize: 12, color: '#8e8e93', marginTop: 2 },
+  locPrompt: { fontSize: 13, color: '#8e8e93', textAlign: 'center', marginVertical: 10 },
   tradeBadge: { alignSelf: 'flex-start', backgroundColor: '#d4af37', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginTop: 4 },
   tradeBadgeText: { fontSize: 12, fontWeight: '600', color: '#121212' },
   conditionError: { color: '#c0392b', fontSize: 13, marginTop: 4, marginBottom: 8 },
