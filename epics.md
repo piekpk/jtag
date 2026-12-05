@@ -4,7 +4,7 @@ Stack: FastAPI + SQLite backend, Expo React Native (TypeScript) frontend. (Epic 
 
 Status legend: ✅ Done · 🔄 In progress / in review · 🔨 Implemented on a branch, pending PR · 📋 Planned · 💡 Proposed
 
-Last updated: 2026-10-20.
+Last updated: 2026-12-04.
 
 # Epic 0: Core Platform (shipped foundation)
 
@@ -25,7 +25,7 @@ The working app underneath the coursework epics — shipped on main and in daily
 
 # Epic 1: Rig Profiles & Build Comparisons (The "Garage")
 
-**Implementation note (2026-10-26):** Rig profiles are implemented on the **user profile**, not on a separate rig table. The build (vehicle title, specs, mods, social links) is stored on the user record (`User.settings`), edited from the My Rig tab, and shown on peer profiles via `GET /users/{id}/profile`; the profile picture serves as the rig photo. Team decision 2026-10-26: keep this implementation and do not migrate rig data to a separate table. The `rig_profiles` table merged in PR #89 (ticket #16) is unused by the app and is being rolled back. Story statuses below are marked against this implementation: ✅ implemented, ⚠️ partial, 📋 outstanding — the partial and outstanding stories are the remaining work, to be built on the user profile.
+**Implementation note (2026-10-26):** Rig profiles are implemented on the **user profile**, not on a separate rig table. The build (vehicle title, specs, mods, social links) is stored on the user record (`User.settings`), edited from the My Rig tab, and shown on peer profiles via `GET /users/{id}/profile`; the profile picture serves as the rig photo. Team decision 2026-10-26: keep this implementation and do not migrate rig data to a separate table. The `rig_profiles` table merged in PR #89 (ticket #16) is unused by the app and is being rolled back. Story statuses below are marked against this implementation: ✅ implemented, ⚠️ partial, 📋 outstanding, ❌ intentionally out of scope — all Epic 1 stories are now implemented except 1.5 and 1.6, which were scoped out by team decision (see below).
 
 This document outlines the vertical-slice user stories for Epic 1 of the Jtap application. All acceptance criteria strictly follow the Given/When/Then format to ensure requirements are testable and explicitly cover happy paths, error paths, empty states, and permission boundaries  . Unquantified adjectives have been deliberately omitted.
 
@@ -51,7 +51,7 @@ Story-to-ticket mapping: Setup 1.0.1 → #11, 1.0.2 → #12, 1.0.3 → #13, 1.0.
 * **Then** the system prevents the form submission and surfaces an inline error message reading "Make and Model are required fields."
 
 ### Story 1.2: Upload Rig Photo
-**Status:** ⚠️ Partial — photo upload works (the profile picture, `POST /users/{id}/profile-picture`), but it has **no format or size validation**. The JPG/PNG and 5MB acceptance criteria below are outstanding and are to be added to the existing upload.
+**Status:** ✅ Done — PR #108 merged 2026-12-04: JPG/PNG magic-byte validation and strict 5MB limit on the existing upload.
 *As a rig owner, I want to upload a primary photo of my vehicle, so that peers can visually identify my build.*
 
 **Acceptance Criteria:**
@@ -66,7 +66,7 @@ Story-to-ticket mapping: Setup 1.0.1 → #11, 1.0.2 → #12, 1.0.3 → #13, 1.0.
 * **Then** the system blocks the upload and displays an error reading "Invalid file format. Please upload a JPG or PNG".
 
 ### Story 1.3: Delete Vehicle Profile
-**Status:** 📋 Outstanding — not implemented: no delete exists for a vehicle profile. To be built on the user profile.
+**Status:** ✅ Done — PR #109 merged 2026-12-04: `DELETE /users/{id}/rig` clears the vehicle keys, profile picture URL, and photo reactions; the account survives.
 *As a user, I want to delete my vehicle profile, so that I can remove rigs I no longer own.*  
 
 **Acceptance Criteria:**
@@ -80,7 +80,7 @@ Story-to-ticket mapping: Setup 1.0.1 → #11, 1.0.2 → #12, 1.0.3 → #13, 1.0.
 ## Build Tracking & Modifications
 
 ### Story 1.4: Add Modification
-**Status:** ⚠️ Partial — mods exist as one free-text field in `User.settings` (500-character cap). Per-item structured mods by category, per the acceptance criteria below, are outstanding.
+**Status:** ✅ Done — PR #111 merged 2026-12-04: structured per-item mods by category (`{id, category, name}`), 100-char name cap, unknown categories rejected.
 *As a rig owner, I want to add individual parts to my profile by category, so that I can track my exact build.*  
 
 **Acceptance Criteria:**
@@ -95,7 +95,7 @@ Story-to-ticket mapping: Setup 1.0.1 → #11, 1.0.2 → #12, 1.0.3 → #13, 1.0.
 * **Then** the "Add Mod" action is completely hidden from the UI, enforcing strict permission boundaries.
 
 ### Story 1.5: Edit Existing Modification
-**Status:** ⚠️ Partial — mods can be edited as free text. Per-item edit is outstanding (depends on Story 1.4).
+**Status:** ❌ Out of scope — intentionally not built (decided 2026-12-04): the profile screen is fine as it stands with structured mods from #111; tickets #26/#27 closed as not planned.
 *As a rig owner, I want to update a saved modification, so that I can correct typos or update brand names.*  
 
 **Acceptance Criteria:**
@@ -107,7 +107,7 @@ Story-to-ticket mapping: Setup 1.0.1 → #11, 1.0.2 → #12, 1.0.3 → #13, 1.0.
 * **Then** the system disables the save button and requires at least 1 character to be present to submit.
 
 ### Story 1.6: Remove Modification
-**Status:** ⚠️ Partial — a mod can only be removed by editing the free-text field. Per-item remove is outstanding (depends on Story 1.4).
+**Status:** ❌ Out of scope — intentionally not built (decided 2026-12-04): the profile screen is fine as it stands with structured mods from #111; tickets #28/#29 closed as not planned.
 *As a rig owner, I want to delete a specific modification from my list, so that my build accurately reflects parts I have uninstalled.*  
 
 **Acceptance Criteria:**
@@ -133,7 +133,7 @@ Story-to-ticket mapping: Setup 1.0.1 → #11, 1.0.2 → #12, 1.0.3 → #13, 1.0.
 * **Then** the modifications section displays an empty state reading "This user has not listed any modifications yet".
 
 ### Story 1.8: Privacy Toggle
-**Status:** ⚠️ Partial — the `discoverable` flag hides a user from search and nearby results, but the profile view itself is not gated. The private/locked state in the acceptance criteria below is outstanding.
+**Status:** ✅ Done — PR #110 merged 2026-12-04: `settings.private` toggle; peers get 403 "This rig profile is private" with no modification data leaked.
 *As a driver, I want to toggle my garage profile to private, so that strangers cannot view my modification inventory.*  
 
 **Acceptance Criteria:**
