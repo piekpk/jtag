@@ -8,7 +8,7 @@ PNG_BYTES = base64.b64decode(
 )
 
 
-def _create_listing(client, headers, title="Used winch"):
+def _create_listing(client, headers, title="Used winch", condition="Used"):
     return client.post(
         "/marketplace",
         files={"photo": ("winch.png", PNG_BYTES, "image/png")},
@@ -17,6 +17,7 @@ def _create_listing(client, headers, title="Used winch"):
             "description": "Works fine, upgraded to a bigger one.",
             "contact_info": "seller@example.com",
             "price": "150",
+            "condition": condition,
         },
         headers=headers,
     )
@@ -76,6 +77,54 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     listing_id = created.json()["id"]
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
+
+
+def test_create_listing_saves_condition(client, user_a):
+    _a_id, a_headers = user_a
+    created = _create_listing(client, a_headers, condition="Like-new")
+    assert created.status_code == 200, created.text
+    assert created.json()["condition"] == "Like-new"
+    detail = client.get(f"/marketplace/{created.json()['id']}", headers=a_headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["condition"] == "Like-new"
+
+
+def test_create_listing_without_condition_400(client, user_a):
+    _a_id, a_headers = user_a
+    response = client.post(
+        "/marketplace",
+        files={"photo": ("winch.png", PNG_BYTES, "image/png")},
+        data={
+            "title": "No condition",
+            "description": "d",
+            "contact_info": "seller@example.com",
+            "price": "150",
+        },
+        headers=a_headers,
+    )
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Item condition is required"
+
+
+def test_create_listing_invalid_condition_400(client, user_a):
+    _a_id, a_headers = user_a
+    response = _create_listing(client, a_headers, condition="Minty")
+    assert response.status_code == 400
+
+
+def test_feed_filter_by_condition(client, user_a):
+    _a_id, a_headers = user_a
+    like_new = _create_listing(client, a_headers, title="Shiny bumper", condition="Like-new")
+    assert like_new.status_code == 200, like_new.text
+    used = _create_listing(client, a_headers, title="Old bumper", condition="Used")
+    assert used.status_code == 200, used.text
+    response = client.get("/marketplace", headers=a_headers,
+                          params={"condition": "Like-new"})
+    assert response.status_code == 200, response.text
+    ids = [x["id"] for x in response.json()["listings"]]
+    assert like_new.json()["id"] in ids
+    assert used.json()["id"] not in ids
+
 
 def _edit_data(**overrides):
     """
@@ -193,6 +242,7 @@ def _create_data(**overrides):
         "description": "Works fine, upgraded to a bigger one.",
         "contact_info": "seller@example.com",
         "price": "150",
+        "condition": "Used",
     }
     data.update(overrides)
     return data

@@ -160,6 +160,7 @@ class MarketListing(Base):
     description = Column(Text, nullable=False)
     contact_info = Column(String(200), nullable=False)
     category = Column(String(60), nullable=False, default="Other")
+    condition = Column(String, nullable=True)
     is_sold = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 

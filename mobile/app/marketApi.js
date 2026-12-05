@@ -5,6 +5,8 @@ export const MARKET_CATEGORIES = [
   'All', 'Wheels & Tires', 'Lighting', 'Recovery', 'Interior', 'Exterior', 'Other',
 ];
 
+export const MARKET_CONDITIONS = ['New', 'Like-new', 'Used', 'For parts'];
+
 /** Full URL for a backend-served photo path like /uploads/marketplace/x.jpg */
 export function photoUrl(path) {
   if (!path) return null;
@@ -39,13 +41,14 @@ async function reqJson(path, options = {}) {
   }
 }
 
-export function listMarketplace({ q = '', category = 'All', includeSold = false, includeExpired = false, sellerId = null, limit = 50, offset = 0 } = {}) {
+export function listMarketplace({ q = '', category = 'All', condition = '', includeSold = false, includeExpired = false, sellerId = null, limit = 50, offset = 0 } = {}) {
   const params = new URLSearchParams({
     q, category, limit: String(limit), offset: String(offset),
   });
   if (includeSold) params.set('include_sold', 'true');
   if (includeExpired) params.set('include_expired', 'true');
   if (sellerId) params.set('seller_id', String(sellerId));
+  if (condition) params.set('condition', condition);
   return reqJson(`/marketplace?${params.toString()}`);
 }
 
@@ -54,7 +57,7 @@ export const listMyListings = (userId) =>
 
 export const getListing = (id) => reqJson(`/marketplace/${id}`);
 
-export async function createListing({ photoUris, title, price, description, contactInfo, category }) {
+export async function createListing({ photoUris, title, price, description, contactInfo, category, condition }) {
   const uris = Array.isArray(photoUris) ? photoUris : [photoUris];
   const formData = new FormData();
   uris.forEach((uri) => {
@@ -69,6 +72,7 @@ export async function createListing({ photoUris, title, price, description, cont
   formData.append('description', description);
   formData.append('contact_info', contactInfo);
   formData.append('category', category && category !== 'All' ? category : 'Other');
+  if (condition) formData.append('condition', condition);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60000);

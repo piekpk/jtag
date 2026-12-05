@@ -173,6 +173,18 @@ def _ensure_x_id_column():
     finally:
         conn.close()
 
+def _ensure_listing_condition_column():
+    """Lightweight migration: add market_listings.condition for Story 3.5."""
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(market_listings)")]
+        if "condition" not in cols:
+            conn.execute("ALTER TABLE market_listings ADD COLUMN condition TEXT")
+            conn.commit()
+            print("Migration: added market_listings.condition column.")
+    finally:
+        conn.close()
+
 def _ensure_listing_photos_column():
     """Lightweight migration: add market_listings.photo_urls to DBs created before it existed."""
     conn = get_raw_db()
@@ -261,6 +273,7 @@ _ensure_fcm_token_column()
 _ensure_google_sub_column()
 _ensure_facebook_id_column()
 _ensure_x_id_column()
+_ensure_listing_condition_column()
 _ensure_listing_photos_column()
 _install_duck_sprites()
 _bootstrap_admins()
@@ -2441,6 +2454,8 @@ def cancel_trade(trade_id: int, db: Session = Depends(get_db),
 
 
 # --- Marketplace ---
+LISTING_CONDITIONS = ["New", "Like-new", "Used", "For parts"]
+
 MAX_LISTING_PHOTOS = 5
 
 
@@ -2477,6 +2492,7 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "title": l.title, "price": l.price,
         "description": l.description, "contact_info": l.contact_info,
         "category": l.category, "is_sold": l.is_sold,
+        "condition": l.condition,
         "created_at": l.created_at.isoformat() if l.created_at else None,
     }
 
@@ -2492,7 +2508,8 @@ def _listing_expired(l: MarketListing) -> bool:
 def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = File(None),
                    title: str = Form(...), price: float = Form(0.0),
                    description: str = Form(...), contact_info: str = Form(...),
-                   category: str = Form("Other"), db: Session = Depends(get_db),
+                   category: str = Form("Other"), condition: str = Form(None),
+                   db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     title = (title or "").strip()
     description = (description or "").strip()
@@ -2508,6 +2525,10 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
     _require_clean(title, description, contact_info)
     if price < 0:
         raise HTTPException(status_code=400, detail="Price cannot be negative")
+    if not condition:
+        raise HTTPException(status_code=400, detail="Item condition is required")
+    if condition not in LISTING_CONDITIONS:
+        raise HTTPException(status_code=400, detail="Invalid condition")
     # "photo" is the legacy single-photo field; "photos" carries up to 5.
     uploads = ([photo] if photo is not None else []) + (photos or [])
     if not uploads:
@@ -2519,7 +2540,8 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
     listing = MarketListing(
         user_id=current_user.id, photo_url="", title=title, price=price,
         description=description, contact_info=contact_info,
-        category=(category or "Other").strip() or "Other")
+        category=(category or "Other").strip() or "Other",
+        condition=condition)
     db.add(listing)
     db.commit()
     db.refresh(listing)
@@ -2532,8 +2554,8 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
 
 
 @app.get("/marketplace")
-def list_marketplace(q: str = None, category: str = None, include_sold: bool = False,
-                    include_expired: bool = False,
+def list_marketplace(q: str = None, category: str = None, condition: str = None, include_sold: bool = False,
+                     include_expired: bool = False,
                      seller_id: int = None,
                      limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db),
@@ -2548,6 +2570,8 @@ def list_marketplace(q: str = None, category: str = None, include_sold: bool = F
         query = query.filter(MarketListing.user_id == seller_id)
     if category and category.lower() != "all":
         query = query.filter(MarketListing.category == category)
+    if condition:
+        query = query.filter(MarketListing.condition == condition)
     if q and q.strip():
         like = f"%{q.strip()}%"
         query = query.filter(or_(MarketListing.title.ilike(like),

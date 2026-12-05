@@ -9,7 +9,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
-  listMyListings, repostListing, photoUrl, MARKET_CATEGORIES,
+  listMyListings, repostListing, photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -85,6 +85,7 @@ export default function MarketScreen() {
   const [query, setQuery] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [category, setCategory] = useState('All');
+  const [condFilter, setCondFilter] = useState('');
   const [myUserId, setMyUserId] = useState(null);
   const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
@@ -121,6 +122,8 @@ export default function MarketScreen() {
   const [cTitle, setCTitle] = useState('');
   const [cPrice, setCPrice] = useState('');
   const [cCategory, setCCategory] = useState('Other');
+  const [cCondition, setCCondition] = useState('');
+  const [conditionError, setConditionError] = useState('');
   const [cDesc, setCDesc] = useState('');
   const [cContact, setCContact] = useState('');
   const [posting, setPosting] = useState(false);
@@ -156,7 +159,7 @@ export default function MarketScreen() {
   const load = useCallback(async () => {
     try {
       setLoadError(null);
-      const data = await listMarketplace({ q: debouncedQ, category });
+      const data = await listMarketplace({ q: debouncedQ, category, condition: condFilter || undefined, });
       setListings(data.listings || []);
     } catch (e) {
       setLoadError(e.message || 'Could not load marketplace.');
@@ -164,7 +167,7 @@ export default function MarketScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [debouncedQ, category]);
+  }, [debouncedQ, category, condFilter]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
@@ -215,6 +218,7 @@ export default function MarketScreen() {
   const resetCreate = () => {
     setCPhotos([]); setCTitle(''); setCPrice('');
     setCCategory('Other'); setCDesc(''); setCContact('');
+    setCCondition(''); setConditionError('');
     setEditing(null); setTitleError('');
   };
 
@@ -224,6 +228,7 @@ export default function MarketScreen() {
     setCTitle(listing.title || '');
     setCPrice(listing.price != null ? String(listing.price) : '');
     setCCategory(listing.category || 'Other');
+    setCCondition(listing.condition || '');
     setCDesc(listing.description || '');
     setCContact(listing.contact_info || '');
     setTitleError('');
@@ -239,6 +244,7 @@ export default function MarketScreen() {
     }
     if (!cDesc.trim()) { showAlert('Description required', 'Describe the item.'); return; }
     if (!cContact.trim()) { showAlert('Contact info required', 'Tell buyers how to reach you.'); return; }
+    if (!cCondition) { setConditionError('Item condition is required'); return; }
     const price = parseFloat(cPrice);
     if (cPrice.trim() && (isNaN(price) || price < 0)) {
       showAlert('Invalid price', 'Enter a valid price (numbers only).'); return;
@@ -260,6 +266,7 @@ export default function MarketScreen() {
         await createListing({
           photoUris: cPhotos, title: cTitle.trim(), price: isNaN(price) ? 0 : price,
           description: cDesc.trim(), contactInfo: cContact.trim(), category: cCategory,
+          condition: cCondition,
         });
         setShowCreate(false);
         resetCreate();
@@ -334,6 +341,9 @@ export default function MarketScreen() {
             <Text style={styles.price}>{formatPrice(l.price)}</Text>
           </View>
           <Text style={styles.meta}>{l.seller_name} · {timeAgo(l.created_at)}</Text>
+          {!!l.condition && (
+            <View style={styles.condBadge}><Text style={styles.condBadgeText}>{l.condition}</Text></View>
+          )}
           <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
           <View style={styles.sellerRow}>
             <View style={styles.avatar}>
@@ -455,24 +465,33 @@ export default function MarketScreen() {
       </ScrollView>
       )}
 
-      {view === 'mine' ? (
-        myLoading ? (
-          <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
-        ) : myListings.length === 0 ? (
-          <View style={styles.center}>
-            <Text style={styles.empty}>No listings</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
-              <Text style={styles.retryText}>Create listing</Text>
-            </TouchableOpacity>
-          </View>
-        ) : (
-          <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
-            refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
-              tintColor="#d4af37" colors={['#d4af37']} />}>
-            {visibleMine.map(renderMyCard)}
-          </ScrollView>
-        )
-      ) : loading ? (
+<ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}>
+  {['', ...MARKET_CONDITIONS].map((c) => (
+    <TouchableOpacity key={c || 'all'} onPress={() => setCondFilter(c)}
+      style={[styles.chip, condFilter === c && styles.chipOn]}>
+      <Text style={[styles.chipText, condFilter === c && styles.chipTextOn]}>{c || 'All conditions'}</Text>
+    </TouchableOpacity>
+  ))}
+</ScrollView>
+
+{view === 'mine' ? (
+  myLoading ? (
+    <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
+  ) : myListings.length === 0 ? (
+    <View style={styles.center}>
+      <Text style={styles.empty}>No listings</Text>
+      <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
+        <Text style={styles.retryText}>Create listing</Text>
+      </TouchableOpacity>
+    </View>
+  ) : (
+    <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
+      refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
+        tintColor="#d4af37" colors={['#d4af37']} />}>
+      {visibleMine.map(renderMyCard)}
+    </ScrollView>
+  )
+) : loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
       ) : loadError ? (
         <View style={styles.center}>
@@ -547,6 +566,9 @@ export default function MarketScreen() {
                     {selected.seller_name} · {timeAgo(selected.created_at)} · {selected.category}
                     {selected.is_sold ? ' · SOLD' : ''}
                   </Text>
+                  {!!selected.condition && (
+                    <View style={styles.condBadge}><Text style={styles.condBadgeText}>{selected.condition}</Text></View>
+                  )}
                   <Text style={styles.detailDesc}>{selected.description}</Text>
                   <Text style={styles.contactLabel}>CONTACT</Text>
                   <Text style={styles.contactInfo}>{selected.contact_info}</Text>
@@ -650,6 +672,16 @@ export default function MarketScreen() {
                   </TouchableOpacity>
                 ))}
               </View>
+              <Text style={styles.flabel}>Condition</Text>
+              <View style={styles.catWrap}>
+                {MARKET_CONDITIONS.map((c) => (
+                  <TouchableOpacity key={c} onPress={() => { setCCondition(c); setConditionError(''); }}
+                    style={[styles.chip, cCondition === c && styles.chipOn]}>
+                    <Text style={[styles.chipText, cCondition === c && styles.chipTextOn]}>{c}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              {!!conditionError && <Text style={styles.conditionError}>{conditionError}</Text>}
               <Text style={styles.flabel}>Description</Text>
               <TextInput style={[styles.field, styles.fieldBig]} multiline maxLength={1000}
                 placeholder="Condition, fitment, mileage, reason for selling…"
@@ -714,6 +746,9 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  conditionError: { color: '#c0392b', fontSize: 13, marginTop: 4, marginBottom: 8 },
+  condBadge: { alignSelf: 'flex-start', backgroundColor: '#d4af37', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginTop: 4 },
+  condBadgeText: { fontSize: 12, fontWeight: '600', color: '#121212' },
   viewRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 10, backgroundColor: '#1a1a1a' },
   viewBtn: { flex: 1, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: '#3a3a3c', alignItems: 'center', backgroundColor: '#242426' },
   viewBtnOn: { backgroundColor: '#d4af37', borderColor: '#d4af37' },
