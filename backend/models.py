@@ -154,11 +154,16 @@ class MarketListing(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, index=True, nullable=False)
     photo_url = Column(String, nullable=False)
+    photo_urls = Column(JSON, nullable=True)  # all photos in order; photo_url is the first (cover)
     title = Column(String(120), nullable=False)
     price = Column(Float, nullable=False, default=0.0)
     description = Column(Text, nullable=False)
     contact_info = Column(String(200), nullable=False)
     category = Column(String(60), nullable=False, default="Other")
+    category = Column(String(60), nullable=False, default="Other")
+    is_obo = Column(Boolean, nullable=False, default=False)
+    accepts_trades = Column(Boolean, nullable=False, default=False)
+    condition = Column(String, nullable=True)
     is_sold = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -168,6 +173,28 @@ class Favorite(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, nullable=False, index=True)
     listing_id = Column(Integer, nullable=False, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class SavedSearch(Base):
+    __tablename__ = "saved_searches"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    query = Column(String(200), nullable=False, default="")
+    category = Column(String(60), nullable=False, default="All")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class ListingReport(Base):
+    """A user's flag on a marketplace listing, for the moderation queue."""
+    __tablename__ = "listing_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    listing_id = Column(Integer, index=True, nullable=False)
+    reporter_id = Column(Integer, index=True, nullable=False)
+    reason = Column(String(60), nullable=False)
+    note = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 class Notification(Base):
