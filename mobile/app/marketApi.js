@@ -39,14 +39,18 @@ async function reqJson(path, options = {}) {
   }
 }
 
-export function listMarketplace({ q = '', category = 'All', includeSold = false, sellerId = null, limit = 50, offset = 0 } = {}) {
+export function listMarketplace({ q = '', category = 'All', includeSold = false, includeExpired = false, sellerId = null, limit = 50, offset = 0 } = {}) {
   const params = new URLSearchParams({
     q, category, limit: String(limit), offset: String(offset),
   });
   if (includeSold) params.set('include_sold', 'true');
+  if (includeExpired) params.set('include_expired', 'true');
   if (sellerId) params.set('seller_id', String(sellerId));
   return reqJson(`/marketplace?${params.toString()}`);
 }
+
+export const listMyListings = (userId) =>
+  listMarketplace({ sellerId: userId, includeSold: true, includeExpired: true, limit: 100 });
 
 export const getListing = (id) => reqJson(`/marketplace/${id}`);
 

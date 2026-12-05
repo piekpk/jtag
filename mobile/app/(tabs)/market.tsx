@@ -9,7 +9,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
-  photoUrl, MARKET_CATEGORIES,
+  listMyListings, photoUrl, MARKET_CATEGORIES,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -36,6 +36,34 @@ function formatPrice(p) {
   return `$${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
+const LISTING_EXPIRY_DAYS = 30;
+
+function parseUtc(iso) {
+  if (!iso) return null;
+  const hasTz = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso);
+  const d = new Date(hasTz ? iso : iso + 'Z');
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function listingAgeDays(l) {
+  const d = parseUtc(l && l.created_at);
+  if (!d) return 0;
+  return Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
+}
+
+function listingStatus(l) {
+  if (l.is_sold) return 'Sold';
+  if (listingAgeDays(l) >= LISTING_EXPIRY_DAYS) return 'Expired';
+  return 'Active';
+}
+
+function ageLabel(l) {
+  const days = listingAgeDays(l);
+  if (days <= 0) return 'Listed today';
+  if (days === 1) return '1 day old';
+  return `${days} days old`;
+}
+
 const friendlyError = (message) => {
   if (!message) return null;
   try {
@@ -58,11 +86,15 @@ export default function MarketScreen() {
   const [debouncedQ, setDebouncedQ] = useState('');
   const [category, setCategory] = useState('All');
   const [myUserId, setMyUserId] = useState(null);
+  const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [photoIndex, setPhotoIndex] = useState(0);
   const [loadError, setLoadError] = useState(null);
+  const [view, setView] = useState('feed');
+  const [myListings, setMyListings] = useState([]);
+  const [myLoading, setMyLoading] = useState(false);
   const [headerIdx, setHeaderIdx] = useState(0);
   const headerFade = useRef(new Animated.Value(1)).current;
 
@@ -96,7 +128,9 @@ export default function MarketScreen() {
   const [titleError, setTitleError] = useState('');
 
   useEffect(() => {
-    AsyncStorage.getItem('userId').then(setMyUserId);
+    AsyncStorage.getItem('userId')
+      .then((id) => { setMyUserId(id); setUserIdLoaded(true); })
+      .catch(() => setUserIdLoaded(true));
   }, []);
 
   useEffect(() => {
@@ -133,6 +167,27 @@ export default function MarketScreen() {
   }, [debouncedQ, category]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
+
+  const loadMine = useCallback(async () => {
+    if (!myUserId) return;
+    setMyLoading(true);
+    try {
+      const data = await listMyListings(myUserId);
+      setMyListings(data.listings || []);
+    } catch (e) {
+      showAlert('Could not load your listings', e.message || 'Please try again.');
+    } finally {
+      setMyLoading(false);
+    }
+  }, [myUserId]);
+  
+  useEffect(() => { if (view === 'mine') loadMine(); }, [view, loadMine]);
+  
+  const openMyListings = () => {
+    if (!userIdLoaded) return;
+    if (!myUserId) { router.replace('/'); return; }
+    setView('mine');
+  };
 
   const onRefresh = () => { setRefreshing(true); load(); };
 
@@ -199,6 +254,7 @@ export default function MarketScreen() {
         resetCreate();
         setSelected(updated);
         load();
+        loadMine();
         showAlert('Saved', 'Your listing has been updated.');
       } else {
         await createListing({
@@ -208,6 +264,7 @@ export default function MarketScreen() {
         setShowCreate(false);
         resetCreate();
         load();
+        loadMine();
         showAlert('Posted', 'Your listing is live on the marketplace.');
       }
     } catch (e) {
@@ -228,6 +285,7 @@ export default function MarketScreen() {
             await deleteListing(listing.id);
             setSelected(null);
             load();
+            loadMine();
           } catch (e) {
             showAlert('Delete failed', e.message || 'Could not delete the listing.');
           }
@@ -241,6 +299,7 @@ export default function MarketScreen() {
       const updated = await markListingSold(listing.id, !listing.is_sold);
       setSelected(updated);
       load();
+      loadMine();
     } catch (e) {
       showAlert('Update failed', e.message || 'Could not update the listing.');
     }
@@ -281,7 +340,46 @@ export default function MarketScreen() {
     );
   };
 
+  const renderMyCard = (l) => {
+    const status = listingStatus(l);
+    const chipStyle = status === 'Sold' ? styles.statusSold
+      : status === 'Expired' ? styles.statusExpired : styles.statusActive;
+    return (
+      <TouchableOpacity key={l.id} style={styles.card}
+        onPress={() => setSelected(l)} activeOpacity={0.85}>
+        {photoUrl(l.photo_url) ? (
+          <Image source={{ uri: photoUrl(l.photo_url) }} style={styles.photo} resizeMode="cover" />
+        ) : (
+          <View style={[styles.photo, styles.photoFallback]}><Text style={styles.photoEmoji}>🏷️</Text></View>
+        )}
+        {l.is_sold && (
+          <View style={styles.soldBanner}><Text style={styles.soldText}>SOLD</Text></View>
+        )}
+        <View style={styles.cbody}>
+          <View style={styles.row1}>
+            <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
+            <Text style={styles.price}>{formatPrice(l.price)}</Text>
+          </View>
+          <View style={styles.statusRow}>
+            <View style={[styles.statusChip, chipStyle]}>
+              <Text style={styles.statusText}>{status}</Text>
+            </View>
+            <Text style={styles.myMeta}>{ageLabel(l)}</Text>
+          </View>
+          <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+
   const isMineSelected = selected && myUserId && String(selected.user_id) === String(myUserId);
+
+  const visibleMine = myListings.filter((l) => {
+    const q = debouncedQ.trim().toLowerCase();
+    if (!q) return true;
+    return (l.title || '').toLowerCase().includes(q)
+      || (l.description || '').toLowerCase().includes(q);
+  });
 
   return (
     <View style={styles.container}>
@@ -316,6 +414,19 @@ export default function MarketScreen() {
           returnKeyType="search"
         />
       </View>
+
+      <View style={styles.viewRow}>
+        <TouchableOpacity style={[styles.viewBtn, view === 'feed' && styles.viewBtnOn]}
+          onPress={() => setView('feed')} activeOpacity={0.85}>
+          <Text style={[styles.viewBtnText, view === 'feed' && styles.viewBtnTextOn]}>All Listings</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[styles.viewBtn, view === 'mine' && styles.viewBtnOn]}
+          onPress={openMyListings} activeOpacity={0.85}>
+          <Text style={[styles.viewBtnText, view === 'mine' && styles.viewBtnTextOn]}>My Listings</Text>
+        </TouchableOpacity>
+      </View>
+
+      {view === 'feed' && (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}
         contentContainerStyle={styles.chips}>
         {MARKET_CATEGORIES.map((c) => (
@@ -325,8 +436,26 @@ export default function MarketScreen() {
           </TouchableOpacity>
         ))}
       </ScrollView>
+      )}
 
-      {loading ? (
+      {view === 'mine' ? (
+        myLoading ? (
+          <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
+        ) : myListings.length === 0 ? (
+          <View style={styles.center}>
+            <Text style={styles.empty}>No listings</Text>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
+              <Text style={styles.retryText}>Create listing</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
+            refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
+              tintColor="#d4af37" colors={['#d4af37']} />}>
+            {visibleMine.map(renderMyCard)}
+          </ScrollView>
+        )
+      ) : loading ? (
         <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
       ) : loadError ? (
         <View style={styles.center}>
@@ -335,7 +464,11 @@ export default function MarketScreen() {
             <Text style={styles.retryText}>Retry</Text>
           </TouchableOpacity>
         </View>
-      ) : (
+      ) : visibleMine.length === 0 ? (
+        <View style={styles.center}>
+          <Text style={styles.empty}>No listings match your search.</Text>
+        </View>
+        ) : (
         <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh}
             tintColor="#d4af37" colors={['#d4af37']} />}>
@@ -564,6 +697,18 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  viewRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 10, backgroundColor: '#1a1a1a' },
+  viewBtn: { flex: 1, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: '#3a3a3c', alignItems: 'center', backgroundColor: '#242426' },
+  viewBtnOn: { backgroundColor: '#d4af37', borderColor: '#d4af37' },
+  viewBtnText: { color: '#e8e8e8', fontWeight: '700', fontSize: 13.5 },
+  viewBtnTextOn: { color: '#121212' },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 5 },
+  statusChip: { borderRadius: 9, paddingHorizontal: 8, paddingVertical: 2.5 },
+  statusActive: { backgroundColor: '#1f3a24' },
+  statusSold: { backgroundColor: '#4a3a10' },
+  statusExpired: { backgroundColor: '#4a2323' },
+  statusText: { color: '#ffffff', fontSize: 11, fontWeight: '800' },
+  myMeta: { color: '#8e8e93', fontSize: 12 },
   contactBtn: { borderWidth: 1, borderColor: '#d4af37', paddingVertical: 7, paddingHorizontal: 14, borderRadius: 16 },
   contactText: { color: '#d4af37', fontSize: 12.5, fontWeight: '700' },
   fab: { position: 'absolute', right: 20, bottom: 28, width: 58, height: 58, borderRadius: 29, backgroundColor: '#d4af37', alignItems: 'center', justifyContent: 'center', elevation: 6, shadowColor: '#d4af37', shadowOpacity: 0.35, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
