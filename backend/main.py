@@ -2602,6 +2602,8 @@ def _save_listing_photo(listing_id: int, photo: UploadFile, data: bytes) -> str:
 
 
 def _listing_dict(db: Session, l: MarketListing) -> dict:
+    seller = db.query(User).filter(User.id == l.user_id).first()
+    settings = (seller.settings or {}) if seller else {}
     return {
         "id": l.id, "user_id": l.user_id,
         "seller_name": _owner_name(db, l.user_id),
@@ -2613,6 +2615,8 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "accepts_trades": l.accepts_trades,
         "condition": l.condition,
         "created_at": l.created_at.isoformat() if l.created_at else None,
+        "seller_has_rig": bool(settings.get("vehicleTitle")),
+        "seller_rig_private": settings.get("private") is True,
     }
 
 LISTING_EXPIRY_DAYS = 30

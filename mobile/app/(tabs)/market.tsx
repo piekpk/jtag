@@ -332,6 +332,16 @@ export default function MarketScreen() {
     }
   };
 
+  const openSellerRig = (l) => {
+    if (!l.seller_has_rig) return;
+    if (l.seller_rig_private) {
+      showAlert('Private profile', 'This rig profile is private');
+      return;
+    }
+    setSelected(null);
+    router.push(`/rig/${l.user_id}`);
+  };
+  
   const distanceLabel = (l) => {
     if (locDenied) return null;
     if (l.location_hidden) return 'Location hidden';
@@ -608,8 +618,15 @@ export default function MarketScreen() {
                     <Text style={styles.detailTitle}>{selected.title}</Text>
                     <Text style={styles.price}>{formatPrice(selected.price)}{selected.is_obo ? ' OBO' : ''}</Text>
                   </View>
+                  {selected.seller_has_rig ? (
+                    <Text style={styles.sellerLink} onPress={() => openSellerRig(selected)}>
+                      {selected.seller_name}
+                    </Text>
+                  ) : (
+                    <Text style={styles.meta}>{selected.seller_name}</Text>
+                  )}
                   <Text style={styles.meta}>
-                    {selected.seller_name} · {timeAgo(selected.created_at)} · {selected.category}
+                    {timeAgo(selected.created_at)} · {selected.category}
                     {selected.is_sold ? ' · SOLD' : ''}
                   </Text>
                   {!!selected.accepts_trades && (
@@ -805,6 +822,7 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  sellerLink: { fontSize: 14, fontWeight: '600', color: '#d4af37', textDecorationLine: 'underline', marginTop: 2 },
   distText: { fontSize: 12, color: '#8e8e93', marginTop: 2 },
   locPrompt: { fontSize: 13, color: '#8e8e93', textAlign: 'center', marginVertical: 10 },
   tradeBadge: { alignSelf: 'flex-start', backgroundColor: '#d4af37', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, marginTop: 4 },

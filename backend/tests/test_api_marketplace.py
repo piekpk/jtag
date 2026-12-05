@@ -24,6 +24,17 @@ def _create_listing(client, headers, title="Used winch", condition="Used", is_ob
         headers=headers,
     )
 
+def _set_seller_settings(user_id, settings):
+    from main import SessionLocal
+    from models import User
+    db = SessionLocal()
+    try:
+        u = db.query(User).filter(User.id == user_id).first()
+        u.settings = settings
+        db.commit()
+    finally:
+        db.close()
+
 def _set_user_location(user_id, lat, lng, discoverable=True):
     from main import SessionLocal
     from models import User
@@ -93,6 +104,33 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     listing_id = created.json()["id"]
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
+
+
+def test_listing_flags_default_seller_no_rig(client, user_a):
+    a_id, a_headers = user_a
+    _set_seller_settings(a_id, {})
+    created = _create_listing(client, a_headers, title="Plain seller winch")
+    assert created.status_code == 200, created.text
+    assert created.json()["seller_has_rig"] is False
+    assert created.json()["seller_rig_private"] is False
+
+
+def test_listing_flags_seller_with_rig(client, user_a):
+    a_id, a_headers = user_a
+    _set_seller_settings(a_id, {"vehicleTitle": "Trail Boss"})
+    created = _create_listing(client, a_headers, title="Rig seller winch")
+    assert created.status_code == 200, created.text
+    assert created.json()["seller_has_rig"] is True
+    assert created.json()["seller_rig_private"] is False
+
+
+def test_listing_flags_private_rig(client, user_a):
+    a_id, a_headers = user_a
+    _set_seller_settings(a_id, {"vehicleTitle": "Trail Boss", "private": True})
+    created = _create_listing(client, a_headers, title="Private rig winch")
+    assert created.status_code == 200, created.text
+    assert created.json()["seller_has_rig"] is True
+    assert created.json()["seller_rig_private"] is True
 
 
 def test_radius_filter_keeps_near_drops_far(client, user_a, user_b):
