@@ -173,6 +173,23 @@ def _ensure_x_id_column():
     finally:
         conn.close()
 
+
+def _ensure_listing_offer_columns():
+    """Lightweight migration: add market_listings.is_obo /
+    accepts_trades for Story 3.6."""
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(market_listings)")]
+        if "is_obo" not in cols:
+            conn.execute("ALTER TABLE market_listings ADD COLUMN is_obo BOOLEAN DEFAULT 0")
+            print("Migration: added market_listings.is_obo column.")
+        if "accepts_trades" not in cols:
+            conn.execute("ALTER TABLE market_listings ADD COLUMN accepts_trades BOOLEAN DEFAULT 0")
+            print("Migration: added market_listings.accepts_trades column.")
+        conn.commit()
+    finally:
+        conn.close()
+
 def _ensure_listing_condition_column():
     """Lightweight migration: add market_listings.condition for Story 3.5."""
     conn = get_raw_db()
@@ -273,6 +290,7 @@ _ensure_fcm_token_column()
 _ensure_google_sub_column()
 _ensure_facebook_id_column()
 _ensure_x_id_column()
+_ensure_listing_offer_columns()
 _ensure_listing_condition_column()
 _ensure_listing_photos_column()
 _install_duck_sprites()
@@ -2591,6 +2609,8 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "title": l.title, "price": l.price,
         "description": l.description, "contact_info": l.contact_info,
         "category": l.category, "is_sold": l.is_sold,
+        "is_obo": l.is_obo,
+        "accepts_trades": l.accepts_trades,
         "condition": l.condition,
         "created_at": l.created_at.isoformat() if l.created_at else None,
     }
@@ -2608,6 +2628,7 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
                    title: str = Form(...), price: float = Form(0.0),
                    description: str = Form(...), contact_info: str = Form(...),
                    category: str = Form("Other"), condition: str = Form(None),
+                   is_obo: bool = Form(False), accepts_trades: bool = Form(False),
                    db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user)):
     title = (title or "").strip()
@@ -2640,7 +2661,7 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
         user_id=current_user.id, photo_url="", title=title, price=price,
         description=description, contact_info=contact_info,
         category=(category or "Other").strip() or "Other",
-        condition=condition)
+        condition=condition, is_obo=is_obo, accepts_trades=accepts_trades)
     db.add(listing)
     db.commit()
     db.refresh(listing)

@@ -57,7 +57,7 @@ export const listMyListings = (userId) =>
 
 export const getListing = (id) => reqJson(`/marketplace/${id}`);
 
-export async function createListing({ photoUris, title, price, description, contactInfo, category, condition }) {
+export async function createListing({ photoUris, title, price, description, contactInfo, category, condition, isObo, acceptsTrades }) {
   const uris = Array.isArray(photoUris) ? photoUris : [photoUris];
   const formData = new FormData();
   uris.forEach((uri) => {
@@ -72,6 +72,8 @@ export async function createListing({ photoUris, title, price, description, cont
   formData.append('description', description);
   formData.append('contact_info', contactInfo);
   formData.append('category', category && category !== 'All' ? category : 'Other');
+  formData.append('is_obo', isObo ? 'true' : 'false');
+  formData.append('accepts_trades', acceptsTrades ? 'true' : 'false');
   if (condition) formData.append('condition', condition);
 
   const controller = new AbortController();
