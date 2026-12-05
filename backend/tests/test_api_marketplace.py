@@ -118,21 +118,6 @@ def test_edit_own_listing_without_photo_keeps_photo(client, user_a):
     assert updated_listing["contact_info"] == edit_data["contact_info"], "Contact info should be updated"
     assert updated_listing["price"] == float(edit_data["price"]), "Price should be updated"
 
-def test_edit_own_listing_with_new_photo_replaces_photo(client, user_a):
-    _a_id, a_headers = user_a
-    created = _create_listing(client, a_headers)
-    assert created.status_code == 200, created.text
-    listing = created.json()
-    response = client.put(
-        f"/marketplace/{listing['id']}",
-        files={"photo": ("new.png", PNG_BYTES, "image/png")},
-        data=_edit_data(),
-        headers=a_headers,
-    )
-    assert response.status_code == 200, response.text
-    assert response.json()["photo_url"] != listing["photo_url"]
-    assert response.json()["photo_url"].startswith("/uploads/marketplace/")
-
 
 def test_edit_other_users_listing_403(client, user_a, user_b):
     _a_id, a_headers = user_a
@@ -178,3 +163,95 @@ def test_edit_sold_listing_400(client, user_a):
         f"/marketplace/{listing_id}", data=_edit_data(), headers=a_headers
     )
     assert response.status_code == 400
+
+
+def test_edit_own_listing_with_new_photo_adds_photo(client, user_a):
+    _a_id, a_headers = user_a
+    created = _create_listing(client, a_headers)
+    assert created.status_code == 200, created.text
+    listing = created.json()
+    response = client.put(
+        f"/marketplace/{listing['id']}",
+        files=[("photos", ("new.png", PNG_BYTES, "image/png"))],
+        data=_edit_data(),
+        headers=a_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["photo_url"] == listing["photo_url"]  # cover unchanged
+    assert len(body["photo_urls"]) == 2
+    assert body["photo_urls"][0] == listing["photo_url"]
+
+
+def _photo_files(count):
+    return [("photos", (f"p{i}.png", PNG_BYTES, "image/png")) for i in range(count)]
+
+
+def _create_data(**overrides):
+    data = {
+        "title": "Used winch",
+        "description": "Works fine, upgraded to a bigger one.",
+        "contact_info": "seller@example.com",
+        "price": "150",
+    }
+    data.update(overrides)
+    return data
+
+
+def test_create_listing_with_three_photos(client, user_a):
+    _a_id, a_headers = user_a
+    response = client.post(
+        "/marketplace", files=_photo_files(3), data=_create_data(), headers=a_headers
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert len(body["photo_urls"]) == 3
+    assert body["photo_url"] == body["photo_urls"][0]
+    fetched = client.get(f"/marketplace/{body['id']}", headers=a_headers)
+    assert len(fetched.json()["photo_urls"]) == 3
+
+
+def test_create_listing_with_six_photos_400(client, user_a):
+    _a_id, a_headers = user_a
+    response = client.post(
+        "/marketplace", files=_photo_files(6), data=_create_data(), headers=a_headers
+    )
+    assert response.status_code == 400
+    assert "Maximum 5 photos per listing" in response.text
+
+
+def test_create_listing_single_photo_has_one_photo_url(client, user_a):
+    _a_id, a_headers = user_a
+    created = _create_listing(client, a_headers)
+    assert created.status_code == 200, created.text
+    body = created.json()
+    assert body["photo_urls"] == [body["photo_url"]]
+
+
+def test_create_listing_rejects_non_image_among_photos(client, user_a):
+    _a_id, a_headers = user_a
+    files = [
+        ("photos", ("a.png", PNG_BYTES, "image/png")),
+        ("photos", ("b.txt", b"not an image", "text/plain")),
+    ]
+    response = client.post(
+        "/marketplace", files=files, data=_create_data(), headers=a_headers
+    )
+    assert response.status_code == 400
+
+
+def test_edit_cannot_exceed_five_photos(client, user_a):
+    _a_id, a_headers = user_a
+    created = client.post(
+        "/marketplace", files=_photo_files(5), data=_create_data(), headers=a_headers
+    )
+    assert created.status_code == 200, created.text
+    listing_id = created.json()["id"]
+    response = client.put(
+        f"/marketplace/{listing_id}",
+        files=_photo_files(1),
+        data=_edit_data(),
+        headers=a_headers,
+    )
+    assert response.status_code == 400
+    assert "Maximum 5 photos per listing" in response.text
