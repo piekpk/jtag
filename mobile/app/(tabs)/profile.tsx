@@ -12,6 +12,7 @@ import { listNotifications, markAllNotificationsRead, markNotificationRead } fro
 import DuckIcon from '../DuckIcon';
 import { BUILD_NUMBER } from '../buildInfo.js';
 import DuckShowcase from '../DuckShowcase';
+import { MOD_CATEGORIES } from '../modCategories.js';
 
 const MAX_SHOWCASE = 5;
 
@@ -26,12 +27,16 @@ export default function MyRigScreen() {
   const [ownerName, setOwnerName] = useState('');
   const [vehicleTitle, setVehicleTitle] = useState('');
   const [discoverable, setDiscoverable] = useState(true);
+  const [isPrivate, setIsPrivate] = useState(false);
   const [specs, setSpecs] = useState({
     engine: '',
     wheels: '',
     interior: ''
   });
-  const [mods, setMods] = useState('');
+  const [modItems, setModItems] = useState<{ id: string; category: string; name: string }[]>([]);
+  const [newModName, setNewModName] = useState('');
+  const [newModCategory, setNewModCategory] = useState('Suspension');
+  const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [photos, setPhotos] = useState<string[]>(['', '', '', '']);
   const [coverPhoto, setCoverPhoto] = useState('');
   const [socialLinks, setSocialLinks] = useState<{ platform: string; url: string }[]>([]);
@@ -68,6 +73,13 @@ export default function MyRigScreen() {
   };
 
   const closeAlerts = () => setAlertsVisible(false);
+
+  // Preview: open the public rig profile for the logged-in user, exactly as
+  // another user would see it (preview mode hides visitor actions).
+  const openPreview = () => {
+    if (!userId) return;
+    router.push({ pathname: '/rig/[id]', params: { id: String(userId), preview: '1' } });
+  };
 
   const handleMarkAllRead = async () => {
     try {
@@ -126,11 +138,17 @@ export default function MyRigScreen() {
             if (data.settings.ownerName) setOwnerName(data.settings.ownerName);
             if (data.settings.vehicleTitle) setVehicleTitle(data.settings.vehicleTitle);
             if (data.settings.specs) setSpecs(data.settings.specs);
-            if (data.settings.mods) setMods(data.settings.mods);
+            if (Array.isArray(data.settings.mods)) {
+              setModItems(data.settings.mods.filter((m: any) => m && typeof m.name === 'string' && typeof m.category === 'string'));
+            } else if (typeof data.settings.mods === 'string' && data.settings.mods) {
+              // Legacy free-text mods migrate to one uncategorized item on next save.
+              setModItems([{ id: `legacy-${Date.now()}`, category: 'Other', name: data.settings.mods }]);
+            }
             if (data.settings.photos) setPhotos(data.settings.photos);
             if (data.settings.coverPhoto) setCoverPhoto(data.settings.coverPhoto);
             if (data.settings.socialLinks) setSocialLinks(validSocialLinks(data.settings.socialLinks));
             if (data.settings.discoverable === false) setDiscoverable(false);
+            if (data.settings.private === true) setIsPrivate(true);
             if (Array.isArray(data.settings.showcaseDucks)) {
               setShowcaseDucks(data.settings.showcaseDucks.filter((x) => typeof x === 'number').slice(0, MAX_SHOWCASE));
             }
@@ -139,7 +157,6 @@ export default function MyRigScreen() {
             setOwnerName('New User');
             setVehicleTitle('Add your rig details');
             setSpecs({ engine: 'e.g., 2.0L Turbo', wheels: 'e.g., 35" MT', interior: 'e.g., Leather' });
-            setMods('List your active mods here...');
           }
         }
       } catch (error) {
@@ -155,10 +172,6 @@ export default function MyRigScreen() {
   // 2. Save the user's profile to the database when they click "Save"[cite: 9]
   const handleEditToggle = async () => {
     if (isEditing && userId) {
-      if (/(.)\1{5,}/.test(mods)) {
-        showAlert("Save Failed", "Mods can't repeat the same character more than 5 times in a row.");
-        return;
-      }
       setIsSaving(true);
       try {
         const response = await fetch(`${API_URL}/users/${userId}/profile`, {
@@ -169,12 +182,13 @@ export default function MyRigScreen() {
               ownerName,
               vehicleTitle,
               specs,
-              mods,
+              mods: modItems,
               photos,
               coverPhoto,
               socialLinks: validSocialLinks(socialLinks),
               showcaseDucks,
-              discoverable
+              discoverable,
+              private: isPrivate
             }
           }),
         });
@@ -209,6 +223,54 @@ export default function MyRigScreen() {
     }
   };
 
+  // Story 1.3: delete the vehicle profile (rig data only, not the
+  // account), behind a confirmation modal. On success the tab resets
+  // to the "No rigs found" empty state.
+  const handleDeleteProfile = () => {
+    showAlert(
+      "Delete Vehicle Profile?",
+      "This permanently deletes your rig's title, specs, mods, photos, and cover photo. Your account, ducks, and social links stay. This can't be undone.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Confirm Delete",
+          style: "destructive",
+          onPress: async () => {
+            if (!userId) return;
+            try {
+              const response = await fetch(`${API_URL}/users/${userId}/rig`, {
+                method: 'DELETE',
+                headers: await getAuthHeaders(),
+              });
+              if (response.ok) {
+                setVehicleTitle('');
+                setSpecs({ engine: '', wheels: '', interior: '' });
+                setModItems([]);
+                setPhotos(['', '', '', '']);
+                setCoverPhoto('');
+                setIsEditing(false);
+              } else {
+                let message = "Could not delete the vehicle profile.";
+                try {
+                  const err = await response.json();
+                  if (err && typeof err.detail === "string" && err.detail) {
+                    message = err.detail;
+                  }
+                } catch {
+                  // Keep the generic message when the error body isn't JSON.
+                }
+                showAlert("Delete Failed", message);
+              }
+            } catch (error) {
+              console.error("Delete error:", error);
+              showAlert("Network Error", "Could not connect to the server.");
+            }
+          },
+        },
+      ]
+    );
+  };
+
   const uploadPhoto = async (localUri: string) => {
     const filename = localUri.split('/').pop() || `photo_${Date.now()}.jpg`;
     const match = /\.(\w+)$/.exec(filename);
@@ -233,7 +295,18 @@ export default function MyRigScreen() {
         const data = await response.json();
         return data.url;
       } else {
-        showAlert("Upload Failed", "Could not upload the image to the server.");
+        // Surface the server's exact reason (e.g. Story 1.2's format/size
+        // errors) instead of a generic failure message.
+        let message = "Could not upload the image to the server.";
+        try {
+          const err = await response.json();
+          if (err && typeof err.detail === "string" && err.detail) {
+            message = err.detail;
+          }
+        } catch {
+          // Keep the generic message when the error body isn't JSON.
+        }
+        showAlert("Upload Failed", message);
       }
     } catch (error) {
       console.error("Upload error:", error);
@@ -313,6 +386,53 @@ export default function MyRigScreen() {
   catalog.forEach((d) => { catalogById[d.id] = d; });
   const showcaseDuckObjs = showcaseDucks.map((duckId) => catalogById[duckId]).filter(Boolean);
 
+  // Story 1.4: mods are structured items grouped by category, in dropdown order.
+  const groupedMods = (() => {
+    const groups: Record<string, typeof modItems> = {};
+    for (const item of modItems) {
+      const cat = MOD_CATEGORIES.includes(item.category) ? item.category : 'Other';
+      (groups[cat] = groups[cat] || []).push(item);
+    }
+    return MOD_CATEGORIES.filter((c) => groups[c]).map((c) => [c, groups[c]] as const);
+  })();
+
+  // Story 1.4: Add Mod saves immediately so the backend updates at once
+  // and the new item instantly appears under its category header.
+  const handleAddMod = async () => {
+    const name = newModName.trim();
+    if (!name) {
+      showAlert("Add Mod", "Type a part name first.");
+      return;
+    }
+    if (!userId) return;
+    const next = [...modItems, { id: `mod_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, category: newModCategory, name }];
+    try {
+      const response = await fetch(`${API_URL}/users/${userId}/profile`, {
+        method: 'PATCH',
+        headers: await getAuthHeaders(),
+        body: JSON.stringify({ settings: { mods: next } }),
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data.settings?.mods)) setModItems(data.settings.mods);
+        else setModItems(next);
+        setNewModName('');
+      } else {
+        let message = "Could not add the mod.";
+        try {
+          const err = await response.json();
+          if (err && typeof err.detail === "string" && err.detail) message = err.detail;
+        } catch {
+          // Keep the generic message when the error body isn't JSON.
+        }
+        showAlert("Add Mod Failed", message);
+      }
+    } catch (error) {
+      console.error("Add mod error:", error);
+      showAlert("Network Error", "Could not connect to the server.");
+    }
+  };
+
   return (
     <ScrollView style={styles.container}>
       <View style={styles.header}>
@@ -350,6 +470,11 @@ export default function MyRigScreen() {
               <Text style={styles.editBtnText}>{isEditing ? 'Save' : 'Edit'}</Text>
             )}
           </TouchableOpacity>
+          {!isEditing && userId && (
+            <TouchableOpacity onPress={openPreview} style={styles.previewBtn} activeOpacity={0.8}>
+              <Text style={styles.previewBtnText}>👁 Preview</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {isEditing ? (
@@ -391,7 +516,27 @@ export default function MyRigScreen() {
             />
           </View>
         )}
+        {isEditing && (
+          <View style={styles.discoverRow}>
+            <Text style={styles.discoverLabel}>Private profile — strangers see a locked profile instead of your mods</Text>
+            <Switch
+              value={isPrivate}
+              onValueChange={setIsPrivate}
+              trackColor={{ false: '#3a3a3c', true: '#d4af37' }}
+              thumbColor={isPrivate ? '#121212' : '#f4f3f4'}
+            />
+          </View>
+        )}
       </View>
+
+      {!isEditing && vehicleTitle.trim() === '' && (
+        <View style={styles.emptyState}>
+          <Text style={styles.emptyStateText}>No rigs found. Add your first vehicle to get started</Text>
+          <TouchableOpacity style={styles.emptyStateBtn} onPress={() => setIsEditing(true)} activeOpacity={0.8}>
+            <Text style={styles.emptyStateBtnText}>Add your first vehicle</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {isEditing && (
         <View style={styles.coverWrap}>
@@ -516,18 +661,70 @@ export default function MyRigScreen() {
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Active Mods & Gear</Text>
-        {isEditing ? (
-          <TextInput
-            style={[styles.input, styles.multiline]}
-            value={mods}
-            onChangeText={setMods}
-            multiline
-            maxLength={500}
-          />
+        {groupedMods.length === 0 ? (
+          <Text style={styles.modText}>No mods listed.</Text>
         ) : (
-          <Text style={styles.modText}>{mods}</Text>
+          groupedMods.map(([category, items]) => (
+            <View key={category} style={styles.modGroup}>
+              <Text style={styles.modGroupTitle}>{category}</Text>
+              {items.map((item) => (
+                <Text key={item.id} style={styles.modText}>• {item.name}</Text>
+              ))}
+            </View>
+          ))
+        )}
+        {isEditing && (
+          <View style={styles.addModBox}>
+            <TouchableOpacity style={styles.categoryBtn} onPress={() => setShowCategoryPicker(true)} activeOpacity={0.8}>
+              <Text style={styles.categoryBtnText}>{newModCategory} ▾</Text>
+            </TouchableOpacity>
+            <TextInput
+              style={[styles.input, { flex: 1 }]}
+              value={newModName}
+              onChangeText={setNewModName}
+              placeholder="Part name (e.g. 2-inch lift kit)"
+              placeholderTextColor="#888"
+              maxLength={100}
+            />
+            <TouchableOpacity style={styles.addModBtn} onPress={handleAddMod} activeOpacity={0.8}>
+              <Text style={styles.addModBtnText}>Add Mod</Text>
+            </TouchableOpacity>
+            {newModName.length >= 100 && (
+              <Text style={styles.modWarning}>Maximum character limit reached (100 characters).</Text>
+            )}
+          </View>
         )}
       </View>
+
+      {/* Category picker modal (Story 1.4) */}
+      <Modal visible={showCategoryPicker} transparent animationType="slide" onRequestClose={() => setShowCategoryPicker(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalBox}>
+            <Text style={styles.modalTitle}>Choose category</Text>
+            {MOD_CATEGORIES.map((c) => (
+              <TouchableOpacity
+                key={c}
+                style={styles.platformRow}
+                onPress={() => { setNewModCategory(c); setShowCategoryPicker(false); }}
+              >
+                <Text style={styles.platformName}>{c}</Text>
+                <Text style={styles.platformGo}>{c === newModCategory ? 'Selected ✓' : '›'}</Text>
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity style={styles.modalCancel} onPress={() => setShowCategoryPicker(false)}>
+              <Text style={styles.modalCancelText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+      {/* Delete Vehicle Profile Section */}
+      {isEditing && (
+        <View style={styles.deleteContainer}>
+          <TouchableOpacity style={styles.deleteButton} onPress={handleDeleteProfile}>
+            <Text style={styles.deleteButtonText}>Delete Profile</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Log Out Button Section */}
       <View style={styles.logoutContainer}>
@@ -693,6 +890,8 @@ const styles = StyleSheet.create({
   editTitleInput: { fontSize: 24, fontWeight: '900', color: '#ffffff', backgroundColor: '#333', padding: 5, borderRadius: 6, flex: 1, marginRight: 10 },
   editBtn: { backgroundColor: '#d4af37', paddingHorizontal: 15, paddingVertical: 8, borderRadius: 20 },
   editBtnText: { color: '#121212', fontWeight: 'bold' },
+  previewBtn: { backgroundColor: 'transparent', borderWidth: 1, borderColor: '#d4af37', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20, marginLeft: 8 },
+  previewBtnText: { color: '#d4af37', fontWeight: 'bold' },
   subtitle: { fontSize: 16, color: '#d4af37', marginTop: 8, fontWeight: '600' },
   discoverRow: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
@@ -756,8 +955,23 @@ const styles = StyleSheet.create({
   input: { flex: 2, backgroundColor: '#2c2c2e', padding: 8, borderRadius: 6, fontSize: 16, color: '#fff', textAlign: 'right' },
   multiline: { textAlign: 'left', minHeight: 80, textAlignVertical: 'top' },
   modText: { fontSize: 16, paddingVertical: 6, color: '#ccc', lineHeight: 24 },
+  modGroup: { marginBottom: 10 },
+  modGroupTitle: { color: '#d4af37', fontSize: 15, fontWeight: '700', marginBottom: 2 },
+  addModBox: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 10 },
+  categoryBtn: { borderWidth: 1, borderColor: '#d4af37', borderRadius: 8, paddingVertical: 10, paddingHorizontal: 12, marginRight: 8 },
+  categoryBtnText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },
+  addModBtn: { backgroundColor: '#d4af37', borderRadius: 8, paddingVertical: 10, paddingHorizontal: 14 },
+  addModBtnText: { color: '#121212', fontWeight: '700', fontSize: 14 },
+  modWarning: { color: '#d32f2f', fontSize: 13, width: '100%', marginTop: 4 },
   logoutContainer: { marginHorizontal: 15, marginBottom: 30, alignItems: 'center' },
   logoutButton: { backgroundColor: '#d32f2f', width: '100%', padding: 15, borderRadius: 8, alignItems: 'center' },
   logoutButtonText: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
+  deleteContainer: { marginHorizontal: 15, marginBottom: 15, alignItems: 'center' },
+  deleteButton: { backgroundColor: '#d32f2f', width: '100%', padding: 15, borderRadius: 8, alignItems: 'center' },
+  deleteButtonText: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
+  emptyState: { marginHorizontal: 15, marginVertical: 20, alignItems: 'center' },
+  emptyStateText: { color: '#888', fontSize: 16, textAlign: 'center', marginBottom: 12 },
+  emptyStateBtn: { borderWidth: 1, borderColor: '#d4af37', borderRadius: 12, padding: 14, alignItems: 'center' },
+  emptyStateBtnText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },
   buildNumber: { color: '#555', fontSize: 12, textAlign: 'center', marginBottom: 30, marginTop: 10 }
 });
