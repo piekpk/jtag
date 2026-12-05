@@ -4419,7 +4419,7 @@ def leave_squad(squad_id: int, db: Session = Depends(get_db),
 @app.delete("/squads/{squad_id}")
 def delete_squad(squad_id: int, db: Session = Depends(get_db),
                  current_user: User = Depends(get_current_user)):
-    """Delete a squad and all its memberships. Leader only (S2.8)."""
+    """Delete a squad, its memberships, and its pending invites. Leader only (S2.8)."""
     squad = _squad_or_404(db, squad_id)
     mine = _membership(db, squad.id, current_user.id)
     if not mine or mine.role != "leader":
@@ -4427,6 +4427,11 @@ def delete_squad(squad_id: int, db: Session = Depends(get_db),
                             detail="Only the squad leader can delete this squad.")
     db.query(SquadMember).filter(
         SquadMember.squad_id == squad.id).delete()
+    # Pending invites die with the squad: without this they survive as
+    # orphans, rendering in the invitee's pending list with a null squad
+    # name and Accept buttons that can never succeed.
+    db.query(SquadInvite).filter(
+        SquadInvite.squad_id == squad.id).delete()
     db.delete(squad)
     db.commit()
     return {"message": "Squad deleted."}

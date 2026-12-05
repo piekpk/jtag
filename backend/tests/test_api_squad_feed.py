@@ -116,7 +116,7 @@ def test_feed_includes_duck_events(client, user_a, user_b):
     drop = client.post(
         "/drops",
         json={"duck_type_id": duck_type_id, "latitude": 40.0,
-              "longitude": -73.0, "max_claims": 1},
+              "longitude": -73.0, "max_claims": 1, "label": "Feed test drop"},
         headers=a_headers,
     )
     assert drop.status_code == 200, drop.text

@@ -251,3 +251,26 @@ def test_decline_then_accept_400(client, user_a, user_b):
     response = client.post(f"/invites/{invite['id']}/accept",
                            headers=b_headers)
     assert response.status_code == 400
+
+
+# --- Delete cleans up invites (Paul's #143 review) ---
+
+
+def test_delete_squad_removes_pending_invites(client, user_a, user_b):
+    _a_id, a_headers = user_a
+    b_id, b_headers = user_b
+    squad = _make_squad(client, a_headers)
+    invite = _invite(client, a_headers, squad["id"], b_id).json()
+    # Sanity: the invite is pending for B before the delete.
+    pending = client.get("/invites", headers=b_headers)
+    assert pending.status_code == 200, pending.text
+    assert [i["id"] for i in pending.json()] == [invite["id"]]
+    deleted = client.delete(f"/squads/{squad['id']}", headers=a_headers)
+    assert deleted.status_code == 200, deleted.text
+    # The deleted squad's invites are gone from the pending list,
+    # and accepting one now 404s instead of lingering forever.
+    pending = client.get("/invites", headers=b_headers)
+    assert pending.status_code == 200, pending.text
+    assert pending.json() == []
+    gone = client.post(f"/invites/{invite['id']}/accept", headers=b_headers)
+    assert gone.status_code == 404
