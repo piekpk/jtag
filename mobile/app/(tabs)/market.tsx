@@ -6,11 +6,13 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
 import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
   listMyListings, repostListing, photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS, reportListing, REPORT_REASONS,
+  listSavedSearches, saveSearch, deleteSavedSearch,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -92,6 +94,8 @@ export default function MarketScreen() {
   const [myUserId, setMyUserId] = useState(null);
   const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [savedSearches, setSavedSearches] = useState([]);
+  const [showSaved, setShowSaved] = useState(false);
   const [showReport, setShowReport] = useState(false);
   const [reportReason, setReportReason] = useState('Scam');
   const [reportNote, setReportNote] = useState('');
@@ -190,6 +194,15 @@ export default function MarketScreen() {
       setRefreshing(false);
     }
   }, [debouncedQ, category, condFilter, buyerLoc, radius]);
+
+  const loadSaved = useCallback(async () => {
+    try {
+      const data = await listSavedSearches();
+      setSavedSearches(data.saved_searches || []);
+    } catch (e) { /* saved searches are optional UI */ }
+  }, []);
+  
+  useEffect(() => { if (myUserId) loadSaved(); }, [myUserId, loadSaved]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
@@ -336,6 +349,30 @@ export default function MarketScreen() {
     }
   };
 
+  const handleSaveSearch = async () => {
+    try {
+      await saveSearch(debouncedQ.trim(), category);
+      loadSaved();
+      const { status } = await Notifications.getPermissionsAsync();
+      if (status !== 'granted') {
+        showAlert('Saved search', 'Push notifications are disabled — enable them in Settings to receive alerts');
+      } else {
+        showAlert('Saved search', "Saved. We'll alert you when a match is posted.");
+      }
+    } catch (e) {
+      showAlert('Save search', e.message);
+    }
+  };
+  
+  const handleDeleteSaved = async (id) => {
+    try {
+      await deleteSavedSearch(id);
+      loadSaved();
+    } catch (e) {
+      showAlert('Saved searches', e.message);
+    }
+  };
+  
   const handleReport = async () => {
     if (!selected) return;
     setReporting(true);
@@ -517,6 +554,22 @@ export default function MarketScreen() {
           returnKeyType="search"
         />
       </View>
+      <View style={styles.savedRow}>
+        <TouchableOpacity style={styles.saveSearchBtn} onPress={handleSaveSearch}>
+          <Text style={styles.saveSearchText}>Save this search</Text>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => setShowSaved(!showSaved)}>
+          <Text style={styles.savedToggle}>{`Saved searches (${savedSearches.length})`}</Text>
+        </TouchableOpacity>
+      </View>
+      {showSaved && savedSearches.map((s) => (
+        <View key={s.id} style={styles.savedItem}>
+          <Text style={styles.savedItemText}>{`${s.query || 'Any keywords'} · ${s.category}`}</Text>
+          <TouchableOpacity onPress={() => handleDeleteSaved(s.id)}>
+            <Text style={styles.savedDelete}>Delete</Text>
+          </TouchableOpacity>
+        </View>
+      ))}
 
       <View style={styles.viewRow}>
         <TouchableOpacity style={[styles.viewBtn, view === 'feed' && styles.viewBtnOn]}
@@ -896,6 +949,13 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  savedRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 18, marginTop: 10 },
+  saveSearchBtn: { backgroundColor: '#d4af37', borderRadius: 10, paddingVertical: 9, paddingHorizontal: 14 },
+  saveSearchText: { color: '#121212', fontWeight: '700', fontSize: 13 },
+  savedToggle: { color: '#d4af37', fontWeight: '700', fontSize: 13 },
+  savedItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 18, marginTop: 8, backgroundColor: '#1e1e1e', borderWidth: 1, borderColor: '#2a2a2c', borderRadius: 10, padding: 12 },
+  savedItemText: { color: '#e0e0e0', fontSize: 13, flex: 1 },
+  savedDelete: { color: '#ff8a8a', fontWeight: '700', fontSize: 13 },
   reportBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
   reportBtnText: { color: '#121212', fontWeight: '700', fontSize: 14 },
   messageBtn: { backgroundColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },

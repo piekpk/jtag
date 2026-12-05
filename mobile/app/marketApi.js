@@ -146,6 +146,18 @@ export const deleteListing = (id) =>
 export const markListingSold = (id, sold = true) =>
   reqJson(`/marketplace/${id}/sold?sold=${sold ? 'true' : 'false'}`, { method: 'POST' });
 
+export const listSavedSearches = () => reqJson('/marketplace/saved-searches');
+
+export const saveSearch = (query, category) =>
+  reqJson('/marketplace/saved-searches', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, category }),
+  });
+
+export const deleteSavedSearch = (id) =>
+  reqJson(`/marketplace/saved-searches/${id}`, { method: 'DELETE' });
+
 export const REPORT_REASONS = ['Scam', 'Inappropriate', 'Spam', 'Other'];
 
 export const reportListing = (id, reason, note = '') =>

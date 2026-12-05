@@ -21,7 +21,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
-from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
+from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
 from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
@@ -2697,6 +2697,13 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
     listing.photo_urls = urls
     db.commit()
     db.refresh(listing)
+    for s in db.query(SavedSearch).filter(SavedSearch.user_id != current_user.id).all():
+        if _search_matches(s, listing):
+            _notify_user(db, s.user_id, "saved_search_match",
+                         "New listing matches your saved search",
+                         listing.title,
+                         data={"listing_id": listing.id, "saved_search_id": s.id})
+    db.commit()
     return _listing_dict(db, listing)
 
 
@@ -2762,6 +2769,66 @@ def list_marketplace(q: str = None, category: str = None, condition: str = None,
         listings.append(d)
     return {"total": total, "listings": listings}
 
+class SavedSearchCreate(BaseModel):
+    query: str = ""
+    category: str = "All"
+
+
+def _saved_search_dict(s: SavedSearch) -> dict:
+    return {"id": s.id, "user_id": s.user_id, "query": s.query,
+            "category": s.category,
+            "created_at": s.created_at.isoformat() if s.created_at else None}
+
+
+def _search_matches(s: SavedSearch, listing: MarketListing) -> bool:
+    if s.category and s.category != "All" and (listing.category or "Other") != s.category:
+        return False
+    q = (s.query or "").strip().lower()
+    if not q:
+        return True
+    haystack = f"{listing.title} {listing.description or ''}".lower()
+    return all(word in haystack for word in q.split())
+
+
+@app.get("/marketplace/saved-searches")
+def list_saved_searches(db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    rows = (db.query(SavedSearch).filter(SavedSearch.user_id == current_user.id)
+            .order_by(SavedSearch.id.desc()).all())
+    return {"saved_searches": [_saved_search_dict(s) for s in rows]}
+
+
+@app.post("/marketplace/saved-searches")
+def create_saved_search(payload: SavedSearchCreate, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    q = (payload.query or "").strip()
+    category = (payload.category or "All").strip() or "All"
+    if not q and category == "All":
+        raise HTTPException(status_code=400, detail="Enter a search term or pick a category")
+    existing = (db.query(SavedSearch)
+                .filter(SavedSearch.user_id == current_user.id,
+                        SavedSearch.query == q, SavedSearch.category == category)
+                .first())
+    if existing:
+        return _saved_search_dict(existing)
+    s = SavedSearch(user_id=current_user.id, query=q, category=category)
+    db.add(s)
+    db.commit()
+    db.refresh(s)
+    return _saved_search_dict(s)
+
+
+@app.delete("/marketplace/saved-searches/{search_id}")
+def delete_saved_search(search_id: int, db: Session = Depends(get_db),
+                        current_user: User = Depends(get_current_user)):
+    s = db.query(SavedSearch).filter(SavedSearch.id == search_id).first()
+    if not s:
+        raise HTTPException(status_code=404, detail="Saved search not found")
+    if s.user_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(status_code=403, detail="Not your saved search")
+    db.delete(s)
+    db.commit()
+    return {"deleted": True}
 
 @app.get("/marketplace/{listing_id}")
 def get_listing(listing_id: int, db: Session = Depends(get_db),
