@@ -2476,6 +2476,13 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "created_at": l.created_at.isoformat() if l.created_at else None,
     }
 
+LISTING_EXPIRY_DAYS = 30
+
+
+def _listing_expired(l: MarketListing) -> bool:
+    if not l.created_at:
+        return False
+    return l.created_at < datetime.utcnow() - timedelta(days=LISTING_EXPIRY_DAYS)
 
 @app.post("/marketplace")
 def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = File(None),
@@ -2522,6 +2529,7 @@ def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = Fi
 
 @app.get("/marketplace")
 def list_marketplace(q: str = None, category: str = None, include_sold: bool = False,
+                    include_expired: bool = False,
                      seller_id: int = None,
                      limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db),
@@ -2529,6 +2537,9 @@ def list_marketplace(q: str = None, category: str = None, include_sold: bool = F
     query = db.query(MarketListing)
     if not include_sold:
         query = query.filter(MarketListing.is_sold == False)  # noqa: E712
+    if not include_expired:
+        cutoff = datetime.utcnow() - timedelta(days=LISTING_EXPIRY_DAYS)
+        query = query.filter(MarketListing.created_at >= cutoff)
     if seller_id:
         query = query.filter(MarketListing.user_id == seller_id)
     if category and category.lower() != "all":
@@ -2583,6 +2594,20 @@ def mark_listing_sold(listing_id: int, sold: bool = True,
     l.is_sold = sold
     db.commit()
     return _listing_dict(db, l)
+
+@app.post("/marketplace/{listing_id}/repost")
+def repost_listing(listing_id: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    if l.is_sold:
+        raise HTTPException(status_code=400, detail="Sold listings can't be reposted")
+    if not _listing_expired(l):
+        raise HTTPException(status_code=400, detail="Listing has not expired yet")
+    l.created_at = datetime.utcnow()
+    db.commit()
+    db.refresh(l)
+    return _listing_dict(db, l)
+
 
 @app.put("/marketplace/{listing_id}")
 def update_listing(listing_id: int, photo: UploadFile = File(None),
