@@ -7,6 +7,7 @@ import { getInventory, giveDuck, getUserPond, proposeTrade, rarityColor, celebra
 import { listMarketplace, photoUrl } from '../marketApi.js';
 import { showAlert } from '../themedAlert.js';
 import DuckShowcase from '../DuckShowcase';
+import { MOD_CATEGORIES } from '../modCategories.js';
 import DuckIcon from '../DuckIcon';
 import { platformById, validSocialLinks, normalizeSocialUrl, confirmOpenLink } from '../socialLinks.js';
 
@@ -23,10 +24,15 @@ const getImageUrl = (imagePath: string) => {
 };
 
 export default function PublicRigScreen() {
-  const { id } = useLocalSearchParams();
+  const { id, preview } = useLocalSearchParams();
   const rigId = Array.isArray(id) ? id[0] : id;
+  // Preview mode: the owner viewing their own profile as a visitor would see
+  // it. Visitor actions (duck, trade, reactions) are hidden/disabled so the
+  // owner can't act on their own profile from the preview.
+  const isPreview = (Array.isArray(preview) ? preview[0] : preview) === '1';
   const router = useRouter();
   const [profile, setProfile] = useState(null);
+  const [isPrivateLocked, setIsPrivateLocked] = useState(false);
   const [duckCount, setDuckCount] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [isDucking, setIsDucking] = useState(false);
@@ -94,6 +100,16 @@ export default function PublicRigScreen() {
           const data = await response.json();
           setProfile(data);
           setDuckCount(data.settings?.duckCount || 0);
+        } else if (response.status === 403) {
+          // Story 1.8: a private rig shows its locked state, never its data.
+          try {
+            const err = await response.json();
+            if (err && err.detail === "This rig profile is private") {
+              setIsPrivateLocked(true);
+            }
+          } catch {
+            // Any other 403 falls through to the not-found screen.
+          }
         }
       } catch (error) {
         console.error("Failed to load profile:", error);
@@ -188,6 +204,18 @@ export default function PublicRigScreen() {
     );
   }
 
+  if (isPrivateLocked) {
+    return (
+      <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
+        <Text style={{ fontSize: 40 }}>🔒</Text>
+        <Text style={{ color: '#d4af37', fontSize: 18, marginTop: 12, textAlign: 'center' }}>This rig profile is private</Text>
+        <TouchableOpacity onPress={() => router.back()} style={{ marginTop: 20 }}>
+          <Text style={{ color: '#d4af37', fontSize: 18 }}>Go Back</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
   if (!profile) {
     return (
       <View style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
@@ -203,7 +231,20 @@ export default function PublicRigScreen() {
   const ownerName = settings.ownerName || 'Fellow Jeeper';
   const vehicleTitle = settings.vehicleTitle || 'Unknown Rig';
   const specs = settings.specs || { engine: 'N/A', wheels: 'N/A', interior: 'N/A' };
-  const mods = settings.mods || 'No mods listed.';
+  // Story 1.4: peer view renders the same structured mods, read-only.
+  // No Add Mod action exists here — that is the permission boundary.
+  const rawMods = settings.mods;
+  const peerModItems: { id: string; category: string; name: string }[] = Array.isArray(rawMods)
+    ? rawMods.filter((m: any) => m && typeof m.name === 'string')
+    : (typeof rawMods === 'string' && rawMods ? [{ id: 'legacy', category: 'Other', name: rawMods }] : []);
+  const peerGroupedMods = (() => {
+    const groups: Record<string, typeof peerModItems> = {};
+    for (const item of peerModItems) {
+      const cat = MOD_CATEGORIES.includes(item.category) ? item.category : 'Other';
+      (groups[cat] = groups[cat] || []).push(item);
+    }
+    return MOD_CATEGORIES.filter((c) => groups[c]).map((c) => [c, groups[c]] as const);
+  })();
   const photos = settings.photos || [];
   const coverPhoto = settings.coverPhoto || null;
   const socialLinks = validSocialLinks(settings.socialLinks);
@@ -249,6 +290,11 @@ export default function PublicRigScreen() {
   return (
     <View style={styles.container}>
     <ScrollView style={{ flex: 1 }}>
+      {isPreview && (
+        <View style={styles.previewBanner}>
+          <Text style={styles.previewBannerText}>👁 Preview — this is what other Jeepers see on your profile</Text>
+        </View>
+      )}
       {coverPhoto ? (
         <>
           <View style={styles.coverWrap}>
@@ -267,14 +313,16 @@ export default function PublicRigScreen() {
               <TouchableOpacity onPress={() => router.back()} style={styles.coverBackBtn}>
                 <Text style={styles.coverBackText}>‹ Back</Text>
               </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.duckBtn, isDucking && { opacity: 0.6 }]}
-                onPress={openDuckPicker}
-                disabled={isDucking}
-              >
-                <Text style={styles.duckBtnIcon}>🦆</Text>
-                <Text style={styles.duckBtnCount}>{duckCount}</Text>
-              </TouchableOpacity>
+              {!isPreview && (
+                <TouchableOpacity
+                  style={[styles.duckBtn, isDucking && { opacity: 0.6 }]}
+                  onPress={openDuckPicker}
+                  disabled={isDucking}
+                >
+                  <Text style={styles.duckBtnIcon}>🦆</Text>
+                  <Text style={styles.duckBtnCount}>{duckCount}</Text>
+                </TouchableOpacity>
+              )}
             </View>
             <View style={styles.coverTitleWrap}>
               <DuckShowcase ducks={showcaseDucks} onPress={openTheirPond} />
@@ -296,9 +344,11 @@ export default function PublicRigScreen() {
             </View>
           </View>
           <View style={styles.coverTradeWrap}>
-            <TouchableOpacity style={styles.tradeBtn} onPress={openTradeModal}>
-              <Text style={styles.tradeBtnText}>⇄ Propose Duck Trade</Text>
-            </TouchableOpacity>
+            {!isPreview && (
+              <TouchableOpacity style={styles.tradeBtn} onPress={openTradeModal}>
+                <Text style={styles.tradeBtnText}>⇄ Propose Duck Trade</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={[styles.tradeBtn, { marginTop: 8 }]} onPress={openListings}>
               <Text style={styles.tradeBtnText}>🏷️ Marketplace listings</Text>
             </TouchableOpacity>
@@ -331,20 +381,24 @@ export default function PublicRigScreen() {
           </View>
 
           {/* Duck Button */}
-          <TouchableOpacity 
-            style={[styles.duckBtn, isDucking && { opacity: 0.6 }]} 
-            onPress={openDuckPicker}
-            disabled={isDucking}
-          >
-            <Text style={styles.duckBtnIcon}>🦆</Text>
-            <Text style={styles.duckBtnCount}>{duckCount}</Text>
-          </TouchableOpacity>
+          {!isPreview && (
+            <TouchableOpacity 
+              style={[styles.duckBtn, isDucking && { opacity: 0.6 }]} 
+              onPress={openDuckPicker}
+              disabled={isDucking}
+            >
+              <Text style={styles.duckBtnIcon}>🦆</Text>
+              <Text style={styles.duckBtnCount}>{duckCount}</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Propose Trade Button */}
-        <TouchableOpacity style={styles.tradeBtn} onPress={openTradeModal}>
-          <Text style={styles.tradeBtnText}>⇄ Propose Duck Trade</Text>
-        </TouchableOpacity>
+        {!isPreview && (
+          <TouchableOpacity style={styles.tradeBtn} onPress={openTradeModal}>
+            <Text style={styles.tradeBtnText}>⇄ Propose Duck Trade</Text>
+          </TouchableOpacity>
+        )}
 
         {/* Seller's marketplace listings */}
         <TouchableOpacity style={[styles.tradeBtn, { marginTop: 8 }]} onPress={openListings}>
@@ -379,6 +433,7 @@ export default function PublicRigScreen() {
                         key={key}
                         style={[styles.photoReactBtn, isMine && styles.photoReactBtnActive]}
                         onPress={() => togglePhotoReaction(i, key)}
+                        disabled={isPreview}
                       >
                         <Text style={styles.photoReactText}>
                           {emoji}{count > 0 ? ` ${count}` : ''}
@@ -500,7 +555,18 @@ export default function PublicRigScreen() {
 
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Active Mods & Gear</Text>
-        <Text style={styles.modText}>{mods}</Text>
+        {peerGroupedMods.length === 0 ? (
+          <Text style={styles.modText}>No mods listed.</Text>
+        ) : (
+          peerGroupedMods.map(([category, items]) => (
+            <View key={category} style={styles.modGroup}>
+              <Text style={styles.modGroupTitle}>{category}</Text>
+              {items.map((item) => (
+                <Text key={item.id} style={styles.modText}>• {item.name}</Text>
+              ))}
+            </View>
+          ))
+        )}
       </View>
     </ScrollView>
 
@@ -591,6 +657,8 @@ export default function PublicRigScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
+  previewBanner: { backgroundColor: '#1e1e1e', borderWidth: 1, borderColor: '#d4af37', borderRadius: 8, paddingVertical: 10, paddingHorizontal: 12, marginHorizontal: 12, marginTop: 12, alignItems: 'center' },
+  previewBannerText: { color: '#d4af37', fontWeight: 'bold', textAlign: 'center' },
   coverWrap: { height: 264 },
   coverImg: { width: '100%', height: '100%' },
   coverDim: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.15)' },
@@ -664,6 +732,8 @@ const styles = StyleSheet.create({
   specLabel: { fontSize: 16, color: '#aaa', flex: 1 },
   specValue: { fontSize: 16, fontWeight: '600', color: '#fff', flex: 2, textAlign: 'right' },
   modText: { fontSize: 16, paddingVertical: 6, color: '#ccc', lineHeight: 24 },
+  modGroup: { marginBottom: 10 },
+  modGroupTitle: { color: '#d4af37', fontSize: 15, fontWeight: '700', marginBottom: 2 },
   tradeBtn: { marginTop: 12, backgroundColor: '#2c2c2e', borderWidth: 1, borderColor: '#d4af37', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
   tradeBtnText: { color: '#d4af37', fontWeight: 'bold', fontSize: 15 },
   listingsOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'flex-end' },
