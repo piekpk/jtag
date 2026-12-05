@@ -277,6 +277,18 @@ class SquadMember(Base):
     joined_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class SquadInvite(Base):
+    """An invitation for a user to join a squad (Epic 2: S3.1)."""
+    __tablename__ = "squad_invites"
+
+    id = Column(Integer, primary_key=True, index=True)
+    squad_id = Column(Integer, index=True, nullable=False)
+    invited_user_id = Column(Integer, index=True, nullable=False)
+    invited_by = Column(Integer, index=True, nullable=False)
+    status = Column(String, nullable=False, default="pending")  # pending | accepted | declined
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class RigProfile(Base):
     """A user's rig (vehicle) profile (Epic 1: Rig Profiles).
 
