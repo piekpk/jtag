@@ -46,6 +46,7 @@ export default function MyRigScreen() {
   const [alertsVisible, setAlertsVisible] = useState(false);
   const [alerts, setAlerts] = useState<any[]>([]);
   const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
   const [inventory, setInventory] = useState<any[]>([]);
   const [showPicker, setShowPicker] = useState(false);
   const [urlPlatform, setUrlPlatform] = useState<string | null>(null);
@@ -132,6 +133,8 @@ export default function MyRigScreen() {
         
         if (response.ok) {
           const data = await response.json();
+
+          if (typeof data.email_verified === 'boolean') setEmailVerified(data.email_verified);
           
           // If the user has saved settings in the database, populate the screen[cite: 9]
           if (data.settings && Object.keys(data.settings).length > 0) {
@@ -435,6 +438,12 @@ export default function MyRigScreen() {
 
   return (
     <ScrollView style={styles.container}>
+      {emailVerified === false && (
+        <TouchableOpacity style={styles.verifyBanner} onPress={() => router.push('/verify-email')}>
+          <Text style={styles.verifyBannerText}>Your email isn't verified yet.</Text>
+          <Text style={styles.verifyBannerAction}>Verify now</Text>
+        </TouchableOpacity>
+      )}
       <View style={styles.header}>
         {!isEditing && <DuckShowcase ducks={showcaseDuckObjs} />}
         <View style={styles.headerTop}>
@@ -488,6 +497,18 @@ export default function MyRigScreen() {
           />
         ) : (
           <Text style={styles.subtitle}>{vehicleTitle}</Text>
+        )}
+        {emailVerified !== null && (
+          <TouchableOpacity
+            style={[styles.emailBadge, emailVerified ? styles.emailBadgeVerified : styles.emailBadgeUnverified]}
+            onPress={() => { if (!emailVerified) router.push('/verify-email'); }}
+            disabled={emailVerified}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.emailBadgeText, emailVerified ? styles.emailBadgeTextVerified : styles.emailBadgeTextUnverified]}>
+              {emailVerified ? '✓ Email verified' : '✗ Email not verified — tap to verify'}
+            </Text>
+          </TouchableOpacity>
         )}
         {validSocialLinks(socialLinks).length > 0 && (
           <View style={styles.socialRow}>
@@ -858,6 +879,27 @@ export default function MyRigScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
   header: { padding: 25, backgroundColor: '#1a1a1a' },
+  verifyBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    margin: 16,
+    marginBottom: 0,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    backgroundColor: '#1e1e1e',
+    borderWidth: 1,
+    borderColor: '#d4af37',
+    borderRadius: 8,
+  },
+  verifyBannerText: { color: '#ffffff', fontSize: 14 },
+  verifyBannerAction: { color: '#d4af37', fontSize: 14, fontWeight: '600' },
+  emailBadge: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, marginTop: 8 },
+  emailBadgeVerified: { backgroundColor: '#1e3d1e', borderWidth: 1, borderColor: '#2e7d32' },
+  emailBadgeUnverified: { backgroundColor: '#3d2a00', borderWidth: 1, borderColor: '#d4af37' },
+  emailBadgeText: { fontSize: 12, fontWeight: '700' },
+  emailBadgeTextVerified: { color: '#7ee787' },
+  emailBadgeTextUnverified: { color: '#f0c040' },
   headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   bellBtn: {
     width: 40, height: 40, borderRadius: 20, backgroundColor: '#1e1e1e',

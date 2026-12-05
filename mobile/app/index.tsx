@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   StyleSheet,
   Text,
@@ -18,6 +18,11 @@ import * as Facebook from 'expo-auth-session/providers/facebook';
 import { useAuthRequest, exchangeCodeAsync } from 'expo-auth-session';
 import { showAlert } from './themedAlert.js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { WebView } from 'react-native-webview';
+// Inline hCaptcha loader, bundled with @hcaptcha/react-native-hcaptcha:
+// it loads api.js the same way the library does. The page below only
+// ever renders the checkbox — it never executes it.
+import hCaptchaLoaderInlineScript from '@hcaptcha/loader/inline';
 import { API_URL } from './config.js';
 import { saveSession } from './auth.js';
 import {
@@ -38,6 +43,121 @@ import {
 
 WebBrowser.maybeCompleteAuthSession();
 
+// Copied verbatim from @hcaptcha/react-native-hcaptcha (Hcaptcha.js):
+// the library injects this into its WebView on every load. It redefines
+// ReactNativeWebView.postMessage so its toString() looks like a plain
+// native function, hiding the React Native bridge from hCaptcha's
+// scripts. Without it the widget can refuse to paint — a blank box
+// with no error callback.
+const patchPostMessageJsCode = `(${String(function () {
+  var originalPostMessage = window.ReactNativeWebView.postMessage;
+  var patchedPostMessage = function (message, targetOrigin, transfer) {
+    originalPostMessage(message, targetOrigin, transfer);
+  };
+  patchedPostMessage.toString = function () {
+    return String(Object.hasOwnProperty).replace(
+      'hasOwnProperty',
+      'postMessage'
+    );
+  };
+  window.ReactNativeWebView.postMessage = patchedPostMessage;
+})})();`;
+
+// hCaptcha checkbox page, rendered directly in a WebView.
+//
+// Fresh re-add (Dec 2): the previous custom WebView showed a blank box
+// and never reported back. This page mirrors the HTML
+// @hcaptcha/react-native-hcaptcha builds — the path that rendered the
+// widget on this device: same loader, same api.js
+// (https://hcaptcha.com/1/api.js), same host
+// (<sitekey>.react-native.hcaptcha.com), same render call — but it
+// only ever renders: nothing calls hcaptcha.execute(), so the
+// challenge can never start (or solve) itself, and the checkbox waits
+// for the user to tap it.
+//
+// Differences from the previous hand-rolled page that stayed blank:
+// no <style> flexbox layout and no loading <div> inside the page
+// (the library's page is bare — just the container div; the loading
+// line is native, above the WebView), and the page reports each stage
+// back ('page-loaded', 'rendered', 'render-empty', 'error') so a
+// failure is visible instead of a silent blank box.
+//
+// Why not the @hcaptcha/react-native-hcaptcha <Hcaptcha> component?
+// Its source — 4.1.0, the version installed here, and 5.0.0 — always
+// calls hcaptcha.execute() as soon as the widget loads; with prewarm
+// it renders the checkbox but silently drops the token when the user
+// taps it (its executeRequested flag is only set by execute(), which
+// the app never calls for a checkbox). No prop makes it a plain
+// tap-the-checkbox widget, so it cannot do what this login screen
+// needs.
+const buildCaptchaHtml = (siteKey) => `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="X-UA-Compatible" content="ie=edge">
+<script>
+${hCaptchaLoaderInlineScript}
+</script>
+<script>
+  // Render-only. Nothing here calls hcaptcha.execute().
+  try { window.ReactNativeWebView.postMessage('page-loaded'); } catch (e) {}
+  var hcaptchaWidgetId = null;
+  var onCaptchaLoad = function() {
+    try {
+      hcaptchaWidgetId = hcaptcha.render('hcaptcha-container', {
+        sitekey: ${JSON.stringify(siteKey)},
+        size: 'normal',
+        theme: 'light',
+        callback: function(token) { window.ReactNativeWebView.postMessage(token); },
+        'expired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
+        'chalexpired-callback': function() { window.ReactNativeWebView.postMessage('expired'); },
+        'error-callback': function() { window.ReactNativeWebView.postMessage('error'); },
+        'open-callback': function() { window.ReactNativeWebView.postMessage('open'); },
+        'close-callback': function() { window.ReactNativeWebView.postMessage('challenge-closed'); }
+      });
+      // render() can return before the iframe is inserted. Poll briefly
+      // for it; report 'rendered' when it appears, 'render-empty' if
+      // it never does, instead of a blank box.
+      var attempts = 0;
+      var renderCheck = setInterval(function() {
+        var container = document.getElementById('hcaptcha-container');
+        if (container && container.querySelector('iframe')) {
+          clearInterval(renderCheck);
+          window.ReactNativeWebView.postMessage('rendered');
+        } else if (++attempts >= 20) {
+          clearInterval(renderCheck);
+          window.ReactNativeWebView.postMessage('render-empty');
+        }
+      }, 200);
+    } catch (e) {
+      window.ReactNativeWebView.postMessage('error');
+    }
+  };
+  // If the API script itself never loads, fail loudly after 15s.
+  setTimeout(function() {
+    if (!window.hcaptcha) {
+      window.ReactNativeWebView.postMessage('error');
+    }
+  }, 15000);
+  if (typeof window.hCaptchaLoader === 'function') {
+    window.hCaptchaLoader({
+      scriptSource: 'https://hcaptcha.com/1/api.js',
+      render: 'explicit',
+      host: ${JSON.stringify(siteKey + '.react-native.hcaptcha.com')}
+    }).then(onCaptchaLoad).catch(function() {
+      window.ReactNativeWebView.postMessage('error');
+    });
+  } else {
+    window.ReactNativeWebView.postMessage('error');
+  }
+</script>
+</head>
+<body>
+<div id="hcaptcha-container"></div>
+</body>
+</html>`;
+
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -46,6 +166,51 @@ export default function LoginScreen() {
   const [isGoogleBusy, setIsGoogleBusy] = useState(false);
   const [isFacebookBusy, setIsFacebookBusy] = useState(false);
   const [isXBusy, setIsXBusy] = useState(false);
+  // hCaptcha (issue #101): after 5 failed logins the backend answers the
+  // login with captcha_required. captchaSiteKey holds the site key fetched
+  // from the backend for the widget; captchaPending tracks a challenge
+  // currently on screen so the Sign In button stays disabled meanwhile.
+  const [captchaSiteKey, setCaptchaSiteKey] = useState(null);
+  const [captchaPending, setCaptchaPending] = useState(false);
+  // Bumps to remount the CAPTCHA WebView with a fresh checkbox (used
+  // when a token expires before it is used).
+  const [captchaKey, setCaptchaKey] = useState(0);
+  // True while the checkbox is still loading (the native "Loading
+  // CAPTCHA…" line shows over the WebView until the page reports
+  // 'rendered'). captchaRenderedRef is the same fact as a ref, so the
+  // timeout below can read it without a stale closure.
+  const [captchaLoading, setCaptchaLoading] = useState(true);
+  const captchaRenderedRef = useRef(false);
+  // The WebView's source, memoised per site key: rebuilding the HTML
+  // string on every render would hand the WebView a new source object
+  // and make it reload the page (wiping a rendered checkbox) whenever
+  // any state changes, e.g. when 'rendered' hides the loading line.
+  const captchaSource = useMemo(
+    () => (captchaSiteKey ? { html: buildCaptchaHtml(captchaSiteKey), baseUrl: 'https://hcaptcha.com' } : null),
+    [captchaSiteKey]
+  );
+
+  // If the CAPTCHA WebView never reports back, fail loudly instead of
+  // a silent blank box. The page itself posts 'error'/'render-empty'
+  // within 15s when its JS runs; this timer is the backup for when
+  // the page's JS never runs at all. It restarts whenever the overlay
+  // opens or the checkbox remounts (token expired), and only fires
+  // while the overlay is open and no 'rendered' arrived.
+  useEffect(() => {
+    if (!captchaSiteKey) {
+      return undefined;
+    }
+    captchaRenderedRef.current = false;
+    setCaptchaLoading(true);
+    const timerId = setTimeout(() => {
+      if (!captchaRenderedRef.current) {
+        setCaptchaSiteKey(null);
+        setCaptchaPending(false);
+        showAlert('CAPTCHA Failed', 'The CAPTCHA could not be displayed. Please check your connection and try again.');
+      }
+    }, 20000);
+    return () => clearTimeout(timerId);
+  }, [captchaSiteKey, captchaKey]);
 
   // Google Sign-In request (ID token flow: the token goes to our backend,
   // which verifies it with Google and returns the app's own JWT).
@@ -155,13 +320,10 @@ export default function LoginScreen() {
     finishXLogin();
   }, [xResponse]);
 
-  const handleLogin = async () => {
-    if (!email || !password) {
-      showAlert('Missing Fields', 'Please enter your email and password.');
-      return;
-    }
-
-    setIsSubmitting(true);
+  // One login attempt. captchaToken is only sent after the user passes
+  // the hCaptcha challenge (the backend asks for it with captcha_required
+  // after 5 failed logins for the account or this device's IP).
+  const attemptLogin = async (captchaToken) => {
     const normalizedEmail = email.trim().toLowerCase();
 
     try {
@@ -174,6 +336,7 @@ export default function LoginScreen() {
         body: JSON.stringify({
           email: normalizedEmail,
           password: password,
+          ...(captchaToken ? { captcha_token: captchaToken } : {}),
         }),
       });
 
@@ -182,15 +345,125 @@ export default function LoginScreen() {
       if (response.ok) {
         await saveSession(data.id, data.access_token);
         router.replace('/(tabs)/profile');
-      } else {
-        showAlert("Login Failed", data.detail || "Invalid email or password.");
+        return;
       }
+
+      const detail = data.detail;
+      if (detail && typeof detail === 'object' && detail.captcha_required) {
+        // Too many failed logins: fetch the site key and show the challenge.
+        try {
+          const keyResponse = await fetch(`${API_URL}/auth/captcha/site-key`, {
+            headers: { 'ngrok-skip-browser-warning': 'true' },
+          });
+          const keyData = await keyResponse.json();
+          if (keyResponse.ok && keyData.site_key) {
+            setCaptchaSiteKey(keyData.site_key);
+            setCaptchaPending(true);
+          } else {
+            // Surface the server's own reason when it has one, instead
+            // of silently leaving the challenge hidden.
+            const reason = (typeof keyData?.detail === 'string' && keyData.detail)
+              || 'Too many failed login attempts, and CAPTCHA is not set up on the server yet. Please try again later.';
+            showAlert('CAPTCHA Required', reason);
+          }
+        } catch (keyError) {
+          console.error('Failed to fetch CAPTCHA site key:', keyError);
+          showAlert('Login Failed', 'Too many failed login attempts. Please try again later.');
+        }
+        return;
+      }
+
+      showAlert('Login Failed', (typeof detail === 'string' && detail) || detail?.message || 'Invalid email or password.');
     } catch (error) {
-      console.error("Network error:", error);
-      showAlert("Connection Error", "Failed to connect to the server. Please check your network and try again.");
+      console.error('Network error:', error);
+      showAlert('Connection Error', 'Failed to connect to the server. Please check your network and try again.');
+    }
+  };
+
+  const handleLogin = async () => {
+    if (!email || !password) {
+      showAlert('Missing Fields', 'Please enter your email and password.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      await attemptLogin(null);
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+
+  // hCaptcha checkbox result. The WebView posts the token string once
+  // the user taps the checkbox and passes, or one of the lifecycle
+  // words: 'page-loaded' (the page's JS is running),
+  // 'rendered' (the widget painted and the checkbox is on screen),
+  // 'open' (the challenge opened), 'challenge-closed'/'cancel'
+  // (the user dismissed it), 'expired' (the token went stale before it
+  // was used), 'error' (the widget failed to load), 'render-empty'
+  // (the widget rendered nothing). A token is a long
+  // string, so anything over 30 chars that is not a lifecycle word is
+  // treated as a token and sent straight back to the backend as the
+  // login's captcha_token.
+  const handleCaptchaMessage = (event) => {
+    const data = event?.nativeEvent?.data;
+    if (!data || typeof data !== 'string') {
+      return;
+    }
+    if (data === 'page-loaded') {
+      // The page's JS is running; the loader/render messages below
+      // will say whether the widget painted. Nothing to show yet.
+      return;
+    }
+    if (data === 'rendered') {
+      // The widget painted. Hide the loading line; the checkbox is
+      // on screen waiting for a tap.
+      captchaRenderedRef.current = true;
+      setCaptchaLoading(false);
+      return;
+    }
+    if (data === 'open') {
+      return;
+    }
+    if (data === 'challenge-closed' || data === 'cancel') {
+      setCaptchaSiteKey(null);
+      setCaptchaPending(false);
+      return;
+    }
+    if (data === 'expired') {
+      // Token went stale before it was used; reload a fresh checkbox so
+      // the user can tap it again. The overlay stays open.
+      setCaptchaKey((k) => k + 1);
+      return;
+    }
+    if (data === 'render-empty') {
+      setCaptchaSiteKey(null);
+      setCaptchaPending(false);
+      showAlert('CAPTCHA Failed', 'The CAPTCHA could not be displayed. Please check your connection and try again.');
+      return;
+    }
+    if (data === 'error') {
+      setCaptchaSiteKey(null);
+      setCaptchaPending(false);
+      showAlert('CAPTCHA Failed', 'Could not verify you are human. Please try again.');
+      return;
+    }
+    if (data.length > 30) {
+      const token = data;
+      setCaptchaSiteKey(null);
+      setCaptchaPending(false);
+      setIsSubmitting(true);
+      attemptLogin(token).finally(() => setIsSubmitting(false));
+      return;
+    }
+    // Unknown short message: ignore.
+  };
+
+  // User tapped Cancel on the CAPTCHA overlay.
+  const handleCaptchaCancel = () => {
+    setCaptchaSiteKey(null);
+    setCaptchaPending(false);
   };
 
   const handleGooglePress = async () => {
@@ -359,7 +632,7 @@ export default function LoginScreen() {
             <Text style={styles.label}>Password</Text>
             <TextInput
               style={styles.input}
-              placeholder="••••••••"
+              placeholder="Enter your password"
               placeholderTextColor="#8e8e93"
               value={password}
               onChangeText={setPassword}
@@ -367,9 +640,9 @@ export default function LoginScreen() {
             />
 
             <TouchableOpacity
-              style={[styles.loginButton, isSubmitting && styles.loginButtonDisabled]}
+              style={[styles.loginButton, (isSubmitting || captchaPending) && styles.loginButtonDisabled]}
               onPress={handleLogin}
-              disabled={isSubmitting}
+              disabled={isSubmitting || captchaPending}
             >
               {isSubmitting ? (
                 <ActivityIndicator color="#ffffff" />
@@ -377,6 +650,18 @@ export default function LoginScreen() {
                 <Text style={styles.loginButtonText}>Sign In</Text>
               )}
             </TouchableOpacity>
+
+            {captchaPending && (
+              <Text style={styles.captchaNote}>
+                Too many failed attempts — complete the CAPTCHA below to sign in.
+              </Text>
+            )}
+
+            <View style={styles.forgotRow}>
+              <TouchableOpacity onPress={() => router.push('/forgot-password')}>
+                <Text style={styles.forgotText}>Forgot password?</Text>
+              </TouchableOpacity>
+            </View>
 
             <View style={styles.divider}>
               <View style={styles.dividerLine} />
@@ -434,6 +719,42 @@ export default function LoginScreen() {
             </TouchableOpacity>
           </View>
         </View>
+
+        {captchaSiteKey && (
+          <View style={styles.captchaOverlay}>
+            <View style={styles.captchaBox}>
+              <Text style={styles.captchaTitle}>Verify you're human</Text>
+              <Text style={styles.captchaSubtitle}>Tap the checkbox below to continue signing in.</Text>
+              <View style={styles.captchaWebviewContainer}>
+                <WebView
+                  key={captchaKey}
+                  style={styles.captchaWebview}
+                  source={captchaSource}
+                  onMessage={handleCaptchaMessage}
+                  onError={() => {
+                    setCaptchaSiteKey(null);
+                    setCaptchaPending(false);
+                    showAlert('CAPTCHA Failed', 'Could not load the CAPTCHA. Please try again.');
+                  }}
+                  javaScriptEnabled
+                  injectedJavaScript={patchPostMessageJsCode}
+                  automaticallyAdjustContentInsets
+                  originWhitelist={['*']}
+                  mixedContentMode="always"
+                  scrollEnabled={false}
+                />
+                {captchaLoading && (
+                  <View style={styles.captchaLoadingOverlay}>
+                    <Text style={styles.captchaLoadingText}>Loading CAPTCHA…</Text>
+                  </View>
+                )}
+              </View>
+              <TouchableOpacity onPress={handleCaptchaCancel}>
+                <Text style={styles.captchaCancel}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -515,6 +836,80 @@ const styles = StyleSheet.create({
     color: '#121212',
     fontSize: 16,
     fontWeight: '700',
+  },
+  captchaNote: {
+    color: '#d4af37',
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 12,
+  },
+  // The hCaptcha checkbox is 303x78 at normal size. The container View
+  // gives the WebView its size (the library's Hcaptcha does the same:
+  // a flex:1 container holding a WebView that fills it); a bare
+  // WebView with an explicit size inside this box did not paint on
+  // the device. The loading line is native and sits over the WebView
+  // until the page reports 'rendered'.
+  captchaWebviewContainer: {
+    width: 303,
+    height: 78,
+  },
+  captchaWebview: {
+    flex: 1,
+    backgroundColor: 'transparent',
+  },
+  captchaLoadingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#1e1e1e',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  captchaLoadingText: {
+    color: '#a0a0a0',
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  captchaOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  captchaBox: {
+    backgroundColor: '#1e1e1e',
+    borderRadius: 12,
+    padding: 20,
+    alignItems: 'center',
+    width: '88%',
+    maxWidth: 360,
+  },
+  captchaTitle: {
+    color: '#ffffff',
+    fontSize: 18,
+    fontWeight: '700',
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  captchaSubtitle: {
+    color: '#a0a0a0',
+    fontSize: 13,
+    marginBottom: 16,
+    textAlign: 'center',
+  },
+  captchaCancel: {
+    color: '#d4af37',
+    fontSize: 14,
+    fontWeight: '600',
+    marginTop: 16,
+  },
+  forgotRow: {
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  forgotText: {
+    color: '#d4af37',
+    fontSize: 14,
+    fontWeight: '600',
   },
   divider: {
     flexDirection: 'row',
