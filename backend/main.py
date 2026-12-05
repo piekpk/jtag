@@ -21,7 +21,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
-from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
+from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Favorite, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, RigProfile
 from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
@@ -2768,6 +2768,48 @@ def list_marketplace(q: str = None, category: str = None, condition: str = None,
                 haversine(lat, lng, seller.latitude, seller.longitude) / 1609.34, 1)
         listings.append(d)
     return {"total": total, "listings": listings}
+
+@app.get("/marketplace/favorites")
+def list_favorites(db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    favs = (db.query(Favorite).filter(Favorite.user_id == current_user.id)
+            .order_by(Favorite.id.desc()).all())
+    out = []
+    for f in favs:
+        l = db.query(MarketListing).filter(MarketListing.id == f.listing_id).first()
+        if l:
+            out.append(_listing_dict(db, l))
+    return {"listings": out}
+
+
+@app.post("/marketplace/{listing_id}/favorite")
+def favorite_listing(listing_id: int, db: Session = Depends(get_db),
+                     current_user: User = Depends(get_current_user)):
+    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
+    if not l:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    existing = (db.query(Favorite)
+                .filter(Favorite.user_id == current_user.id,
+                        Favorite.listing_id == listing_id).first())
+    if existing:
+        return {"favorited": True}
+    db.add(Favorite(user_id=current_user.id, listing_id=listing_id))
+    db.commit()
+    return {"favorited": True}
+
+
+@app.delete("/marketplace/{listing_id}/favorite")
+def unfavorite_listing(listing_id: int, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    f = (db.query(Favorite)
+         .filter(Favorite.user_id == current_user.id,
+                 Favorite.listing_id == listing_id).first())
+    if not f:
+        raise HTTPException(status_code=404, detail="Favorite not found")
+    db.delete(f)
+    db.commit()
+    return {"favorited": False}
+
 
 class SavedSearchCreate(BaseModel):
     query: str = ""
