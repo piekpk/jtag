@@ -41,7 +41,7 @@ async function reqJson(path, options = {}) {
   }
 }
 
-export function listMarketplace({ q = '', category = 'All', condition = '', includeSold = false, includeExpired = false, sellerId = null, lat = null, lng = null, limit = 50, offset = 0 } = {}) {
+export function listMarketplace({ q = '', category = 'All', condition = '', includeSold = false, includeExpired = false, sellerId = null, lat = null, lng = null, radiusMiles = null, limit = 50, offset = 0 } = {}) {
   const params = new URLSearchParams({
     q, category, limit: String(limit), offset: String(offset),
   });
@@ -49,6 +49,7 @@ export function listMarketplace({ q = '', category = 'All', condition = '', incl
   if (includeExpired) params.set('include_expired', 'true');
   if (sellerId) params.set('seller_id', String(sellerId));
   if (lat != null && lng != null) { params.set('lat', String(lat)); params.set('lng', String(lng)); }
+  if (radiusMiles != null) params.set('radius_miles', String(radiusMiles));
   if (condition) params.set('condition', condition);
   return reqJson(`/marketplace?${params.toString()}`);
 }

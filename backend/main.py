@@ -2678,6 +2678,7 @@ def list_marketplace(q: str = None, category: str = None, condition: str = None,
                      include_expired: bool = False,
                      seller_id: int = None,
                      lat: float = None, lng: float = None,
+                     radius_miles: float = None,
                      limit: int = 50, offset: int = 0,
                      db: Session = Depends(get_db),
                      current_user: User = Depends(get_current_user)):
@@ -2697,6 +2698,20 @@ def list_marketplace(q: str = None, category: str = None, condition: str = None,
         like = f"%{q.strip()}%"
         query = query.filter(or_(MarketListing.title.ilike(like),
                                  MarketListing.description.ilike(like)))
+    if radius_miles is not None and lat is not None and lng is not None:
+        all_rows = query.order_by(MarketListing.created_at.desc()).all()
+        kept = []
+        for l in all_rows:
+            seller = db.query(User).filter(User.id == l.user_id).first()
+            if not seller or seller.latitude is None or seller.longitude is None:
+                continue
+            if (seller.settings or {}).get("discoverable") is False:
+                continue
+            if haversine(lat, lng, seller.latitude, seller.longitude) / 1609.34 <= radius_miles:
+                kept.append(l)
+        total = len(kept)
+        rows = kept[max(offset, 0):max(offset, 0) + min(limit, 100)]
+        return {"total": total, "listings": [_listing_dict(db, l) for l in rows]}
     total = query.count()
     rows = (query.order_by(MarketListing.created_at.desc())
             .limit(min(limit, 100)).offset(max(offset, 0)).all())

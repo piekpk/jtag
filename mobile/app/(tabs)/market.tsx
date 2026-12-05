@@ -21,6 +21,7 @@ const MARKET_HEADERS = [
 ];
 const SCREEN_WIDTH = Dimensions.get('window').width;
 const MARKET_HEADER_KEY = 'jtap_market_header_idx';
+const RADIUS_OPTIONS = [5, 10, 25, 50];
 
 function timeAgo(iso) {
   if (!iso) return '';
@@ -86,6 +87,7 @@ export default function MarketScreen() {
   const [query, setQuery] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
   const [category, setCategory] = useState('All');
+  const [radius, setRadius] = useState(null);
   const [condFilter, setCondFilter] = useState('');
   const [myUserId, setMyUserId] = useState(null);
   const [userIdLoaded, setUserIdLoaded] = useState(false);
@@ -94,7 +96,6 @@ export default function MarketScreen() {
   const [zoomPhoto, setZoomPhoto] = useState(false);
   const [photoIndex, setPhotoIndex] = useState(0);
   const [loadError, setLoadError] = useState(null);
-
   const [buyerLoc, setBuyerLoc] = useState(null);
   const [locDenied, setLocDenied] = useState(false);
 
@@ -176,7 +177,7 @@ export default function MarketScreen() {
   const load = useCallback(async () => {
     try {
       setLoadError(null);
-      const data = await listMarketplace({ q: debouncedQ, category, condition: condFilter || undefined, lat: buyerLoc?.lat, lng: buyerLoc?.lng });
+      const data = await listMarketplace({ q: debouncedQ, category, condition: condFilter || undefined, lat: buyerLoc?.lat, lng: buyerLoc?.lng, radiusMiles: buyerLoc ? radius : null });
       setListings(data.listings || []);
     } catch (e) {
       setLoadError(e.message || 'Could not load marketplace.');
@@ -184,7 +185,7 @@ export default function MarketScreen() {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [debouncedQ, category, condFilter, buyerLoc]);
+  }, [debouncedQ, category, condFilter, buyerLoc, radius]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
 
@@ -502,19 +503,31 @@ export default function MarketScreen() {
           </TouchableOpacity>
         ))}
       </ScrollView>
-
-            {locDenied && <Text style={styles.locPrompt}>Enable location to see distances</Text>}
+      {locDenied && <Text style={styles.locPrompt}>Enable location to see distances</Text>}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipScroll}
+        contentContainerStyle={styles.chips}>
+          <TouchableOpacity style={[styles.chip, radius === null && styles.chipOn]}
+            onPress={() => setRadius(null)}>
+            <Text style={[styles.chipText, radius === null && styles.chipTextOn]}>Any distance</Text>
+          </TouchableOpacity>
+          {RADIUS_OPTIONS.map((r) => (
+            <TouchableOpacity key={r} disabled={locDenied} style={[styles.chip, radius === r && styles.chipOn]}
+              onPress={() => setRadius(r)}>
+              <Text style={[styles.chipText, radius === r && styles.chipTextOn]}>{r} mi</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
 
       {view === 'mine' ? (
         myLoading ? (
           <View style={styles.center}><ActivityIndicator size="large" color="#d4af37" /></View>
         ) : myListings.length === 0 ? (
-          <View style={styles.center}>
-            <Text style={styles.empty}>No listings</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
-              <Text style={styles.retryText}>Create listing</Text>
-            </TouchableOpacity>
-          </View>
+        <View style={styles.center}>
+          <Text style={styles.empty}>No listings</Text>
+          <TouchableOpacity style={styles.retryBtn} onPress={() => setShowCreate(true)}>
+            <Text style={styles.retryText}>Create listing</Text>
+          </TouchableOpacity>
+        </View>
         ) : (
           <ScrollView style={styles.feed} contentContainerStyle={{ paddingBottom: 110 }}
             refreshControl={<RefreshControl refreshing={myLoading} onRefresh={loadMine}
@@ -541,9 +554,11 @@ export default function MarketScreen() {
             tintColor="#d4af37" colors={['#d4af37']} />}>
           {listings.length === 0 ? (
             <Text style={styles.empty}>
-              {debouncedQ || category !== 'All'
-                ? 'No listings match your search.'
-                : 'No listings yet. Tap + to post the first one.'}
+              {radius != null && buyerLoc
+                ? `No listings within ${radius} miles. Try widening your search.`
+                : debouncedQ || category !== 'All'
+                  ? 'No listings match your search.'
+                  : 'No listings yet. Tap + to post the first one.'}
             </Text>
           ) : listings.map(renderCard)}
         </ScrollView>
