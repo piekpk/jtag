@@ -54,14 +54,16 @@ export const listMyListings = (userId) =>
 
 export const getListing = (id) => reqJson(`/marketplace/${id}`);
 
-export async function createListing({ photoUri, title, price, description, contactInfo, category }) {
-  const filename = (photoUri.split('/').pop() || 'photo.jpg').split('?')[0];
-  const match = /\.(\w+)$/.exec(filename);
-  const type = match ? `image/${match[1].toLowerCase()}` : 'image/jpeg';
-
+export async function createListing({ photoUris, title, price, description, contactInfo, category }) {
+  const uris = Array.isArray(photoUris) ? photoUris : [photoUris];
   const formData = new FormData();
-  // @ts-ignore - React Native FormData expects this specific structure
-  formData.append('photo', { uri: photoUri, name: filename, type });
+  uris.forEach((uri) => {
+    const filename = (uri.split('/').pop() || 'photo.jpg').split('?')[0];
+    const match = /\.(\w+)$/.exec(filename);
+    const type = match ? `image/${match[1].toLowerCase()}` : 'image/jpeg';
+    // @ts-ignore - React Native FormData expects this specific structure
+    formData.append('photos', { uri, name: filename, type });
+  });
   formData.append('title', title);
   formData.append('price', String(price || 0));
   formData.append('description', description);
@@ -85,6 +87,44 @@ export async function createListing({ photoUri, title, price, description, conta
   } catch (e) {
     if (e.name === 'AbortError') {
       throw new Error('Upload timed out. Check your connection and try again.');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function updateListing(id, { photoUris, title, price, description, contactInfo, category }) {
+  const formData = new FormData();
+  (Array.isArray(photoUris) ? photoUris : (photoUris ? [photoUris] : [])).forEach((uri) => {
+    const filename = (uri.split('/').pop() || 'photo.jpg').split('?')[0];
+    const match = /\.(\w+)$/.exec(filename);
+    const type = match ? `image/${match[1].toLowerCase()}` : 'image/jpeg';
+    // @ts-ignore - React Native FormData expects this specific structure
+    formData.append('photos', { uri, name: filename, type });
+  });
+  formData.append('title', title);
+  formData.append('price', String(price || 0));
+  formData.append('description', description);
+  formData.append('contact_info', contactInfo);
+  formData.append('category', category && category !== 'All' ? category : 'Other');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const response = await fetch(`${API_URL}/marketplace/${id}`, {
+      method: 'PUT',
+      body: formData,
+      signal: controller.signal,
+      headers: await getAuthHeaders(false),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      throw new Error(text || `Update failed (${response.status})`);
+    }
+    return response.json();
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw new Error('Update timed out. Check your connection and try again.');
     }
     throw e;
   } finally {
