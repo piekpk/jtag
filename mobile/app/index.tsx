@@ -43,6 +43,17 @@ import {
 
 WebBrowser.maybeCompleteAuthSession();
 
+// Type-only: react-native-webview injects ReactNativeWebView into the
+// WebView's window, and the hCaptcha patch below reads it. This tells
+// tsc the property exists; it changes nothing at runtime.
+declare global {
+  interface Window {
+    ReactNativeWebView: {
+      postMessage: (message: string, targetOrigin?: string, transfer?: unknown) => void;
+    };
+  }
+}
+
 // Copied verbatim from @hcaptcha/react-native-hcaptcha (Hcaptcha.js):
 // the library injects this into its WebView on every load. It redefines
 // ReactNativeWebView.postMessage so its toString() looks like a plain
