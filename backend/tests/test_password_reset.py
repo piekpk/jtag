@@ -13,9 +13,13 @@ Design (issue #99, Day 2):
   password; the app asks for it twice, like signup does.
 - Email is sent via SMTP from env vars only; the send function is
   monkeypatched here so no network is touched.
+- Per-email PIN issuance budget (piekpk review #117): at most 5 reset PINs
+  per email per rolling hour, tracked in password_reset_pin_issues (the PIN
+  row itself is deleted on use/expiry/exhaustion, so it cannot carry the
+  budget). A spent budget returns success without issuing or emailing.
 - Equivalence classes: correct code, wrong code, expired code, too many
   attempts, wrong-purpose PIN, unknown email, empty new password,
-  re-requested code, SMTP not configured.
+  re-requested code, SMTP not configured, issuance budget spent.
 - Boundary analysis: the 5th wrong attempt invalidates the code;
   a code used one second past expiry is expired.
 - Endpoint functions are called directly with a scratch SQLite session
@@ -57,6 +61,7 @@ def db(app):
     try:
         yield session
     finally:
+        session.query(app.PasswordResetPinIssue).delete()
         session.query(app.FailedLoginAttempt).delete()
         session.query(app.VerificationPin).delete()
         session.query(app.User).delete()
@@ -263,6 +268,26 @@ def test_confirm_expired_code_is_rejected(app, db, user, outbox):
     assert app.pwd_context.verify("old-password", user.hashed_password)
     # The expired PIN is cleaned up.
     assert db.query(app.VerificationPin).count() == 0
+
+
+def test_confirm_expired_code_returns_same_generic_message_as_unknown_email(app, db, user, outbox):
+    # An expired code must be indistinguishable from an unknown email or
+    # no code: a distinct "expired" message would reveal the email is
+    # registered and had a code issued (piekpk review #117).
+    # Arrange: issue a code, then move its expiry into the past.
+    _request(app, db, "reset-me@example.com")
+    code = _code_from(outbox)
+    pin_row = db.query(app.VerificationPin).one()
+    pin_row.expires_at = datetime.utcnow() - timedelta(minutes=1)
+    db.commit()
+    # Act: confirm with the expired code, and with an unknown email.
+    with pytest.raises(HTTPException) as expired_exc:
+        _confirm(app, db, "reset-me@example.com", code, "new-password")
+    with pytest.raises(HTTPException) as unknown_exc:
+        _confirm(app, db, "nobody-here@example.com", code, "new-password")
+    # Assert: identical status and identical message — no leak.
+    assert expired_exc.value.status_code == unknown_exc.value.status_code == 400
+    assert expired_exc.value.detail == unknown_exc.value.detail == app.RESET_CODE_GENERIC_FAILURE
 
 
 # ---------------------------------------------------------------------------
@@ -528,6 +553,26 @@ def test_verify_expired_code_is_rejected(app, db, user, outbox):
     assert db.query(app.VerificationPin).count() == 0
 
 
+def test_verify_expired_code_returns_same_generic_message_as_unknown_email(app, db, user, outbox):
+    # An expired code must be indistinguishable from an unknown email or
+    # no code: a distinct "expired" message would reveal the email is
+    # registered and had a code issued (piekpk review #117).
+    # Arrange: issue a code, then move its expiry into the past.
+    _request(app, db, "reset-me@example.com")
+    code = _code_from(outbox)
+    pin_row = db.query(app.VerificationPin).one()
+    pin_row.expires_at = datetime.utcnow() - timedelta(minutes=1)
+    db.commit()
+    # Act: verify-code with the expired code, and with an unknown email.
+    with pytest.raises(HTTPException) as expired_exc:
+        _verify(app, db, "reset-me@example.com", code)
+    with pytest.raises(HTTPException) as unknown_exc:
+        _verify(app, db, "nobody-here@example.com", code)
+    # Assert: identical status and identical message — no leak.
+    assert expired_exc.value.status_code == unknown_exc.value.status_code == 400
+    assert expired_exc.value.detail == unknown_exc.value.detail == app.RESET_CODE_GENERIC_FAILURE
+
+
 def test_verify_fifth_wrong_attempt_invalidates_code(app, db, user, outbox):
     # Arrange
     _request(app, db, "reset-me@example.com")
@@ -576,3 +621,70 @@ def test_verify_verify_purpose_pin_does_not_verify(app, db, user):
         _verify(app, db, "reset-me@example.com", "123456")
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)
+
+
+# ---------------------------------------------------------------------------
+# Per-email PIN issuance budget (piekpk review #117): the 60s cooldown and
+# the attempt carry-over only apply while a PIN is LIVE, but the wrong-code
+# path deletes the PIN on the 5th attempt — so without a budget that
+# survives PIN deletion, an attacker could loop unauthenticated (5 wrong
+# guesses -> PIN deleted -> re-request -> 5 fresh guesses). At most
+# PASSWORD_RESET_MAX_PINS_PER_HOUR PINs per email per rolling hour.
+# ---------------------------------------------------------------------------
+
+def test_reset_pin_issuance_budget_spent_returns_success_without_new_code(app, db, user, outbox):
+    # Arrange: spend the whole hourly budget by recording 5 issuances.
+    for _ in range(app.PASSWORD_RESET_MAX_PINS_PER_HOUR):
+        db.add(app.PasswordResetPinIssue(user_id=user.id, issued_at=datetime.utcnow()))
+    db.commit()
+    # Act: a further request still returns the generic success...
+    result = _request(app, db, "reset-me@example.com")
+    # Assert: ...but no code is issued and nothing is emailed.
+    assert result["detail"].startswith("If an account exists")
+    assert outbox == []
+    assert db.query(app.VerificationPin).count() == 0
+    assert db.query(app.PasswordResetPinIssue).count() == app.PASSWORD_RESET_MAX_PINS_PER_HOUR
+
+
+def test_reset_pin_issuance_budget_blocks_exhaust_and_re_request_loop(app, db, user, outbox):
+    # The attack piekpk described: 5 wrong guesses -> PIN deleted ->
+    # re-request -> 5 fresh guesses, at request speed. After the budget
+    # (5 PINs/hour) is spent, the loop stops: further requests return
+    # success but issue nothing.
+    # Arrange + Act: exhaust and re-request until the budget is spent.
+    for _ in range(app.PASSWORD_RESET_MAX_PINS_PER_HOUR):
+        _request(app, db, "reset-me@example.com")
+        real_code = _code_from(outbox, len(outbox) - 1)
+        wrong = _wrong_code(real_code)
+        for _ in range(app.VERIFICATION_PIN_MAX_ATTEMPTS):
+            with pytest.raises(HTTPException):
+                _confirm(app, db, "reset-me@example.com", wrong, "new-password")
+        assert db.query(app.VerificationPin).count() == 0
+    assert len(outbox) == app.PASSWORD_RESET_MAX_PINS_PER_HOUR
+    # Act: one more re-request after the budget is spent.
+    result = _request(app, db, "reset-me@example.com")
+    # Assert: still the generic success, but no new code and no new email.
+    assert result["detail"].startswith("If an account exists")
+    assert len(outbox) == app.PASSWORD_RESET_MAX_PINS_PER_HOUR
+    assert db.query(app.VerificationPin).count() == 0
+    # And the password was never changed by the wrong guesses.
+    db.refresh(user)
+    assert app.pwd_context.verify("old-password", user.hashed_password)
+
+
+def test_reset_pin_issuance_budget_rolls_off_after_an_hour(app, db, user, outbox):
+    # Arrange: spend the budget, then age the issuance rows past the window.
+    for _ in range(app.PASSWORD_RESET_MAX_PINS_PER_HOUR):
+        db.add(app.PasswordResetPinIssue(user_id=user.id, issued_at=datetime.utcnow()))
+    db.commit()
+    for row in db.query(app.PasswordResetPinIssue).all():
+        row.issued_at = datetime.utcnow() - timedelta(
+            minutes=app.PASSWORD_RESET_PIN_ISSUE_WINDOW_MINUTES + 1
+        )
+    db.commit()
+    # Act: a request after the window has rolled off issues a fresh code.
+    result = _request(app, db, "reset-me@example.com")
+    # Assert: a code was sent and a PIN exists again.
+    assert result["detail"].startswith("If an account exists")
+    assert len(outbox) == 1
+    assert db.query(app.VerificationPin).count() == 1

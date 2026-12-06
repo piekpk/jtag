@@ -57,6 +57,24 @@ class FailedLoginAttempt(Base):
     attempted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class PasswordResetPinIssue(Base):
+    """One row per password-reset PIN issued, for the per-email issuance
+    budget (piekpk review #117).
+
+    The PIN row itself is deleted on success, failure, or expiry, so it
+    cannot carry a rolling budget — an attacker could exhaust 5 guesses,
+    get a fresh PIN, and loop forever. These rows survive the PIN:
+    request_password_reset counts them over the last hour and refuses to
+    issue (silently returning success) once the budget is spent. Rows are
+    append-only; old rows are harmless because the count window is rolling.
+    """
+    __tablename__ = "password_reset_pin_issues"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True, nullable=False)
+    issued_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 # --- Duck Game Models ---
 class DuckType(Base):
     """Catalog of collectible ducks."""

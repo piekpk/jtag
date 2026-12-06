@@ -24,7 +24,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
-from models import Base, User, VerificationPin, FailedLoginAttempt, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Favorite, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, SquadInvite, RigProfile
+from models import Base, User, VerificationPin, FailedLoginAttempt, PasswordResetPinIssue, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Favorite, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, SquadInvite, RigProfile
 from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, SquadUpdate, SquadTransfer, SquadInviteCreate, SquadInviteResponse, SquadFeedEvent, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
@@ -1067,6 +1067,18 @@ RESET_CODE_GENERIC_FAILURE = "Invalid or expired reset code. Request a new code.
 # inside the window returns success without issuing or sending a new code,
 # so the reset flow cannot be spammed to churn through codes.
 PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS = 60
+# Per-email budget for password-reset PINs, over a rolling window (piekpk
+# review #117): the 60s cooldown and the attempt carry-over only apply
+# while a PIN is LIVE, but the wrong-code path deletes the PIN on the 5th
+# attempt — so without a budget that survives PIN deletion, an attacker
+# could loop unauthenticated (5 wrong guesses -> PIN deleted -> re-request
+# -> 5 fresh guesses) at request speed. Issuance rows live in their own
+# table (password_reset_pin_issues) precisely because the PIN row is
+# deleted. Five PINs an hour is generous for a real user (request, expire,
+# re-request a few times) and far too few to brute-force a 6-digit code
+# (5 PINs x 5 guesses = 25 guesses/hour vs 1,000,000 possibilities).
+PASSWORD_RESET_MAX_PINS_PER_HOUR = 5
+PASSWORD_RESET_PIN_ISSUE_WINDOW_MINUTES = 60
 # Reuses the Day 1 verification PIN system (purpose="reset"): the same
 # 6-digit bcrypt-hashed codes, 15-minute expiry, max 5 attempts. These
 # endpoints are unauthenticated (the user is locked out), so the request
@@ -1103,7 +1115,24 @@ def request_password_reset(body: PasswordResetRequest, db: Session = Depends(get
         )
         if live_pin and (now - live_pin.created_at).total_seconds() < PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS:
             return {"detail": "If an account exists for this email, a password reset code has been sent.", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
+        # Per-email issuance budget (survives PIN deletion): count PINs
+        # issued for this user in the last hour. If the budget is spent,
+        # return the same success without issuing or emailing, so the
+        # response is indistinguishable from the happy path.
+        window_start = now - timedelta(minutes=PASSWORD_RESET_PIN_ISSUE_WINDOW_MINUTES)
+        issued_recently = (
+            db.query(PasswordResetPinIssue)
+            .filter(
+                PasswordResetPinIssue.user_id == user.id,
+                PasswordResetPinIssue.issued_at >= window_start,
+            )
+            .count()
+        )
+        if issued_recently >= PASSWORD_RESET_MAX_PINS_PER_HOUR:
+            return {"detail": "If an account exists for this email, a password reset code has been sent.", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
         pin = _issue_verification_pin(db, user, purpose="reset")
+        db.add(PasswordResetPinIssue(user_id=user.id, issued_at=now))
+        db.commit()
         _send_email(
             user.email,
             "Your Jtap password reset code",
@@ -1150,7 +1179,10 @@ def verify_password_reset_code(body: PasswordResetVerifyCodeRequest, db: Session
     if pin_row.expires_at < datetime.utcnow():
         db.delete(pin_row)
         db.commit()
-        raise HTTPException(status_code=400, detail="Reset code expired. Request a new code.")
+        # Same generic failure as an unknown email or no PIN: a distinct
+        # "expired" message would reveal the email is registered and had a
+        # code issued (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
         db.delete(pin_row)
         db.commit()
@@ -1202,7 +1234,10 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
     if pin_row.expires_at < datetime.utcnow():
         db.delete(pin_row)
         db.commit()
-        raise HTTPException(status_code=400, detail="Reset code expired. Request a new code.")
+        # Same generic failure as an unknown email or no PIN: a distinct
+        # "expired" message would reveal the email is registered and had a
+        # code issued (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
         db.delete(pin_row)
         db.commit()
