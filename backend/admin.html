@@ -656,7 +656,7 @@ async function jtbPostNow() {
 async function reviewListings() {
   try {
     const data = await api('/admin/marketplace/queue');
-    sub.textContent = 'marketplace moderation · newest first';
+    sub.textContent = 'marketplace moderation · most reported first';
     crumb.innerHTML = `<a onclick="loadTables()">tables</a> / moderation`;
     app.innerHTML = data.listings.length ? data.listings.map(l => `
       <div class="card" style="cursor:default; display:block">
@@ -664,6 +664,9 @@ async function reviewListings() {
         <div class="kv"><span class="k">title</span><span class="v">${esc(l.title)} — $${esc(l.price)}</span></div>
         <div class="kv"><span class="k">seller</span><span class="v">${esc(l.seller_email || l.seller_name || ('#' + l.user_id))}</span></div>
         <div class="kv"><span class="k">status</span><span class="v">${l.is_sold ? 'sold' : 'active'} · ${esc(l.category || '')}</span></div>
+        ${l.report_count ? `<div class="kv"><span class="k">reports</span><span class="v" style="color:var(--gold); font-weight:700;">${l.report_count} report${l.report_count === 1 ? '' : 's'}</span></div>` : ''}
+        ${(l.reports || []).map(r => `
+          <div style="color:#ccc; font-size:13px; margin:4px 0;">🚩 ${esc(r.reason)}${r.note ? ' — ' + esc(r.note) : ''} <span style="color:var(--muted);">(user #${r.reporter_id})</span></div>`).join('')}
         <div style="color:#ccc; font-size:13px; margin:6px 0;">${esc(l.description || '')}</div>
         <div style="display:flex; gap:10px;">
           <button class="danger" style="flex:1; margin-top:0;" onclick="modDelete(${l.id})">Delete listing</button>

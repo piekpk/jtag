@@ -17,7 +17,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { API_URL } from '../config.js';
 import { getAuthHeaders } from '../auth.js';
 
@@ -41,10 +41,12 @@ const getImageUrl = (imagePath: string) => {
 
 export default function ChatScreen() {
   const router = useRouter();
+  const searchParams = useLocalSearchParams();
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
   const [userId, setUserId] = useState(null);
   const [channel, setChannel] = useState('global');
+  const [dmPeer, setDmPeer] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSending, setIsSending] = useState(false);
   const [activeMessageId, setActiveMessageId] = useState(null);
@@ -89,7 +91,11 @@ export default function ChatScreen() {
   };
 
   // 'global' | 'local' | 'bot'. The bot DM's real channel is `bot:<userId>`.
-  const apiChannel = channel === 'bot' ? (userId ? `bot:${userId}` : null) : channel;
+  const apiChannel = channel === 'bot'
+  ? (userId ? `bot:${userId}` : null)
+  : channel === 'dm'
+    ? (userId && dmPeer ? `dm:${Math.min(Number(userId), dmPeer.id)}:${Math.max(Number(userId), dmPeer.id)}` : null)
+    : channel;
   const isBotDm = channel === 'bot';
   const localChatters = channel === 'local'
     ? new Set(messages.filter(m => m.user_id?.toString() !== userId?.toString()).map(m => m.user_id)).size
@@ -145,6 +151,13 @@ export default function ChatScreen() {
     };
     getUser();
   }, []);
+
+  useEffect(() => {
+    if (!searchParams.dmUserId) return;
+    setDmPeer({ id: Number(searchParams.dmUserId), name: searchParams.dmName || 'Seller' });
+    setChannel('dm');
+    if (searchParams.draft) setInputText(String(searchParams.draft));
+  }, [searchParams.dmUserId, searchParams.dmName, searchParams.draft]);
 
   const fetchMessages = async (isInitial = false) => {
     if (!apiChannel) {
@@ -402,6 +415,14 @@ export default function ChatScreen() {
           >
             <Text style={[styles.tabText, channel === 'bot' && styles.activeTabText]}>🤖 JtapBot</Text>
           </TouchableOpacity>
+          {dmPeer && (
+            <TouchableOpacity
+              style={[styles.tabButton, channel === 'dm' && styles.activeTab]}
+              onPress={() => setChannel('dm')}
+            >
+              <Text style={[styles.tabText, channel === 'dm' && styles.activeTabText]}>{dmPeer.name}</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
       {isBotDm && (
@@ -483,7 +504,7 @@ export default function ChatScreen() {
           <View style={styles.inputContainer}>
             <TextInput
               style={styles.input}
-              placeholder={isBotDm ? "Ask JtapBot anything..." : channel === 'local' ? "Broadcast to local trail (10mi)..." : "Broadcast globally..."}
+              placeholder={isBotDm ? "Ask JtapBot anything..." : channel === 'dm' ? `Message ${dmPeer?.name || 'seller'}...` : channel === 'local' ? "Broadcast to local trail (10mi)..." : "Broadcast globally..."}
               placeholderTextColor="#888"
               value={inputText}
               onChangeText={setInputText}
