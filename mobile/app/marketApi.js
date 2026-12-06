@@ -154,6 +154,13 @@ export const favoriteListing = (id) =>
 export const unfavoriteListing = (id) =>
   reqJson(`/marketplace/${id}/favorite`, { method: 'DELETE' });
 
+export const updateListingPrice = (id, price) =>
+  reqJson(`/marketplace/${id}/price`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ price }),
+  });
+
 export const listSavedSearches = () => reqJson('/marketplace/saved-searches');
 
 export const saveSearch = (query, category) =>
@@ -177,4 +184,3 @@ export const reportListing = (id, reason, note = '') =>
 
 export const repostListing = (id) =>
   reqJson(`/marketplace/${id}/repost`, { method: 'POST' });
-

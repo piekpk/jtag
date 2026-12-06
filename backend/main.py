@@ -173,6 +173,16 @@ def _ensure_x_id_column():
     finally:
         conn.close()
 
+def _ensure_favorite_price_snapshot_column():
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(favorites)")]
+        if cols and "price_snapshot" not in cols:
+            conn.execute("ALTER TABLE favorites ADD COLUMN price_snapshot FLOAT")
+            conn.commit()
+            print("Migration: added price_snapshot column to favorites")
+    finally:
+        conn.close()
 
 def _ensure_listing_offer_columns():
     """Lightweight migration: add market_listings.is_obo /
@@ -290,6 +300,7 @@ _ensure_fcm_token_column()
 _ensure_google_sub_column()
 _ensure_facebook_id_column()
 _ensure_x_id_column()
+_ensure_favorite_price_snapshot_column()
 _ensure_listing_offer_columns()
 _ensure_listing_condition_column()
 _ensure_listing_photos_column()
@@ -2769,47 +2780,6 @@ def list_marketplace(q: str = None, category: str = None, condition: str = None,
         listings.append(d)
     return {"total": total, "listings": listings}
 
-@app.get("/marketplace/favorites")
-def list_favorites(db: Session = Depends(get_db),
-                   current_user: User = Depends(get_current_user)):
-    favs = (db.query(Favorite).filter(Favorite.user_id == current_user.id)
-            .order_by(Favorite.id.desc()).all())
-    out = []
-    for f in favs:
-        l = db.query(MarketListing).filter(MarketListing.id == f.listing_id).first()
-        if l:
-            out.append(_listing_dict(db, l))
-    return {"listings": out}
-
-
-@app.post("/marketplace/{listing_id}/favorite")
-def favorite_listing(listing_id: int, db: Session = Depends(get_db),
-                     current_user: User = Depends(get_current_user)):
-    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
-    if not l:
-        raise HTTPException(status_code=404, detail="Listing not found")
-    existing = (db.query(Favorite)
-                .filter(Favorite.user_id == current_user.id,
-                        Favorite.listing_id == listing_id).first())
-    if existing:
-        return {"favorited": True}
-    db.add(Favorite(user_id=current_user.id, listing_id=listing_id))
-    db.commit()
-    return {"favorited": True}
-
-
-@app.delete("/marketplace/{listing_id}/favorite")
-def unfavorite_listing(listing_id: int, db: Session = Depends(get_db),
-                       current_user: User = Depends(get_current_user)):
-    f = (db.query(Favorite)
-         .filter(Favorite.user_id == current_user.id,
-                 Favorite.listing_id == listing_id).first())
-    if not f:
-        raise HTTPException(status_code=404, detail="Favorite not found")
-    db.delete(f)
-    db.commit()
-    return {"favorited": False}
-
 
 class SavedSearchCreate(BaseModel):
     query: str = ""
@@ -2872,6 +2842,49 @@ def delete_saved_search(search_id: int, db: Session = Depends(get_db),
     db.commit()
     return {"deleted": True}
 
+@app.get("/marketplace/favorites")
+def list_favorites(db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user)):
+    favs = (db.query(Favorite).filter(Favorite.user_id == current_user.id)
+            .order_by(Favorite.id.desc()).all())
+    out = []
+    for f in favs:
+        l = db.query(MarketListing).filter(MarketListing.id == f.listing_id).first()
+        if l:
+            out.append(_listing_dict(db, l))
+    return {"listings": out}
+
+
+@app.post("/marketplace/{listing_id}/favorite")
+def favorite_listing(listing_id: int, db: Session = Depends(get_db),
+                     current_user: User = Depends(get_current_user)):
+    l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
+    if not l:
+        raise HTTPException(status_code=404, detail="Listing not found")
+    existing = (db.query(Favorite)
+                .filter(Favorite.user_id == current_user.id,
+                        Favorite.listing_id == listing_id).first())
+    if existing:
+        return {"favorited": True}
+    db.add(Favorite(user_id=current_user.id, listing_id=listing_id,
+                    price_snapshot=l.price))
+    db.commit()
+    return {"favorited": True}
+
+
+@app.delete("/marketplace/{listing_id}/favorite")
+def unfavorite_listing(listing_id: int, db: Session = Depends(get_db),
+                       current_user: User = Depends(get_current_user)):
+    f = (db.query(Favorite)
+         .filter(Favorite.user_id == current_user.id,
+                 Favorite.listing_id == listing_id).first())
+    if not f:
+        raise HTTPException(status_code=404, detail="Favorite not found")
+    db.delete(f)
+    db.commit()
+    return {"favorited": False}
+
+
 @app.get("/marketplace/{listing_id}")
 def get_listing(listing_id: int, db: Session = Depends(get_db),
                 current_user: User = Depends(get_current_user)):
@@ -2912,6 +2925,40 @@ def mark_listing_sold(listing_id: int, sold: bool = True,
     l.is_sold = sold
     db.commit()
     return _listing_dict(db, l)
+
+class PriceUpdate(BaseModel):
+    price: float
+
+
+def _fmt_price(v: float) -> str:
+    return f"${v:g}"
+
+
+@app.post("/marketplace/{listing_id}/price")
+def update_listing_price(listing_id: int, payload: PriceUpdate,
+                         db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    l = _listing_or_403(db, listing_id, current_user)
+    if l.is_sold:
+        raise HTTPException(status_code=400, detail="Sold listings can't be repriced")
+    if payload.price < 0:
+        raise HTTPException(status_code=400, detail="Price cannot be negative")
+    new_price = payload.price
+    old_price = l.price
+    if new_price != old_price:
+        l.price = new_price
+        favs = db.query(Favorite).filter(Favorite.listing_id == l.id).all()
+        for f in favs:
+            baseline = f.price_snapshot if f.price_snapshot is not None else old_price
+            if new_price < baseline and f.user_id != current_user.id:
+                _notify_user(db, f.user_id, "price_drop",
+                             "Price drop on a watched listing",
+                             f"Price drop: {_fmt_price(baseline)} → {_fmt_price(new_price)}",
+                             data={"listing_id": l.id})
+            f.price_snapshot = new_price
+        db.commit()
+    return _listing_dict(db, l)
+
 
 class ListingReportCreate(BaseModel):
     reason: str

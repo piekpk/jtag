@@ -12,7 +12,7 @@ import { showAlert } from '../themedAlert.js';
 import {
   listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
   listMyListings, repostListing, photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS, reportListing, REPORT_REASONS,
-  listSavedSearches, saveSearch, deleteSavedSearch, listFavorites, favoriteListing, unfavoriteListing,
+  listSavedSearches, saveSearch, deleteSavedSearch, listFavorites, favoriteListing, unfavoriteListing, updateListingPrice,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -94,7 +94,9 @@ export default function MarketScreen() {
   const [myUserId, setMyUserId] = useState(null);
   const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [showPriceEdit, setShowPriceEdit] = useState(false);
   const [favIds, setFavIds] = useState([]);
+  const [priceDraft, setPriceDraft] = useState('');
   const [watchListings, setWatchListings] = useState([]);
   const [watchMode, setWatchMode] = useState(false);
   const [savedSearches, setSavedSearches] = useState([]);
@@ -216,6 +218,8 @@ export default function MarketScreen() {
     } catch (e) { /* watchlist is optional UI */ }
   }, []);
   
+  useEffect(() => { if (myUserId) loadFavorites(); }, [myUserId, loadFavorites]);
+
   useEffect(() => { if (myUserId) loadFavorites(); }, [myUserId, loadFavorites]);
 
   useEffect(() => { setLoading(true); load(); }, [load]);
@@ -375,6 +379,22 @@ export default function MarketScreen() {
       showAlert('Watchlist', e.message);
     }
   };
+  const handleSavePrice = async () => {
+    const val = parseFloat(priceDraft);
+    if (isNaN(val) || val < 0) {
+      showAlert('Edit price', 'Enter a valid price (0 or more)');
+      return;
+    }
+    try {
+      const updated = await updateListingPrice(selected.id, val);
+      setSelected(updated);
+      setShowPriceEdit(false);
+      load();
+      showAlert('Edit price', 'Price updated');
+    } catch (e) {
+      showAlert('Edit price', e.message);
+    }
+  };
   
   const handleSaveSearch = async () => {
     try {
@@ -472,11 +492,13 @@ export default function MarketScreen() {
         {l.is_sold && (
           <View style={styles.soldBanner}><Text style={styles.soldText}>SOLD</Text></View>
         )}
-        <TouchableOpacity style={styles.heartBtn} onPress={() => toggleFavorite(l)}>
-          <Text style={[styles.heartText, favIds.includes(l.id) && styles.heartTextOn]}>
-            {favIds.includes(l.id) ? '♥' : '♡'}
-          </Text>
-        </TouchableOpacity>
+        {!isMine && (
+          <TouchableOpacity style={styles.heartBtn} onPress={() => toggleFavorite(l)}>
+            <Text style={[styles.heartText, favIds.includes(l.id) && styles.heartTextOn]}>
+              {favIds.includes(l.id) ? '♥' : '♡'}
+            </Text>
+          </TouchableOpacity>
+        )}
         <View style={styles.cbody}>
           <View style={styles.row1}>
             <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
@@ -792,6 +814,9 @@ export default function MarketScreen() {
                       </TouchableOpacity>
                     </View>
                   )}
+                  <TouchableOpacity style={styles.editPriceBtn} onPress={() => { setPriceDraft(String(selected.price)); setShowPriceEdit(true); }}>
+                      <Text style={styles.editPriceBtnText}>Edit price</Text>
+                  </TouchableOpacity>
                   <TouchableOpacity style={styles.closeBtn} onPress={() => setSelected(null)}>
                     <Text style={styles.closeBtnText}>Close</Text>
                   </TouchableOpacity>
@@ -825,6 +850,27 @@ export default function MarketScreen() {
                 <Text style={styles.postBtnText}>{reporting ? 'Sending…' : 'Submit report'}</Text>
               </TouchableOpacity>
               <TouchableOpacity style={styles.closeBtn} onPress={() => setShowReport(false)}>
+                <Text style={styles.closeBtnText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={showPriceEdit} animationType="slide" transparent
+        onRequestClose={() => setShowPriceEdit(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.detailBox}>
+            <View style={styles.detailBody}>
+              <Text style={styles.detailTitle}>Edit price</Text>
+              <Text style={styles.flabel}>New price ($)</Text>
+              <TextInput style={[styles.field, { marginHorizontal: 0 }]}
+                placeholder="350" placeholderTextColor="#8e8e93"
+                keyboardType="decimal-pad" value={priceDraft} onChangeText={setPriceDraft} />
+              <TouchableOpacity style={[styles.postBtn, { marginHorizontal: 0 }]} onPress={handleSavePrice}>
+                <Text style={styles.postBtnText}>Save price</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.closeBtn} onPress={() => setShowPriceEdit(false)}>
                 <Text style={styles.closeBtnText}>Cancel</Text>
               </TouchableOpacity>
             </View>
@@ -990,6 +1036,8 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  editPriceBtn: { borderWidth: 1, borderColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
+  editPriceBtnText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },
   heartBtn: { position: 'absolute', top: 8, left: 8, width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center' },
   heartText: { color: '#fff', fontSize: 17, lineHeight: 20 },
   heartTextOn: { color: '#d4af37' },
