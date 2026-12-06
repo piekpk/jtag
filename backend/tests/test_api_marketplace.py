@@ -26,6 +26,31 @@ def _create_listing(client, headers, title="Used winch", condition="Used", is_ob
         headers=headers,
     )
 
+def _create_sold(client, headers, price, category="Wheels & Tires", age_days=0):
+    r = client.post(
+        "/marketplace",
+        headers=headers,
+        data={"title": "Sold item", "price": str(price),
+                "description": "d", "contact_info": "c", "category": category,
+                "condition": "Used"},
+        files={"photo": ("p.png", PNG_BYTES, "image/png")},
+    )
+    assert r.status_code == 200, r.text
+    listing_id = r.json()["id"]
+    if age_days:
+        from datetime import datetime, timedelta
+        from main import SessionLocal
+        from models import MarketListing
+        db = SessionLocal()
+        try:
+            l = db.query(MarketListing).filter(MarketListing.id == listing_id).first()
+            l.created_at = datetime.utcnow() - timedelta(days=age_days)
+            db.commit()
+        finally:
+            db.close()
+    r = client.post(f"/marketplace/{listing_id}/sold", headers=headers)
+    assert r.status_code == 200, r.text
+    return listing_id
 
 def _age_user(user_id, days):
     from datetime import datetime, timedelta
@@ -186,6 +211,55 @@ def test_delete_other_users_listing_403(client, user_a, user_b):
     response = client.delete(f"/marketplace/{listing_id}", headers=b_headers)
     assert response.status_code == 403
 
+def test_price_history_not_enough_data(client, user_a):
+    _a_id, a_headers = user_a
+    for p in (100, 200, 300):
+        _create_sold(client, a_headers, p, category="Lighting")
+    r = client.get("/marketplace/price-history",
+                   params={"category": "Lighting"}, headers=a_headers)
+    d = r.json()
+    assert d["count"] == 3
+    assert d["enough_data"] is False
+    assert d["median"] is None
+    assert d["min"] is None
+    assert d["max"] is None
+
+
+def test_price_history_excludes_old_sales(client, user_a):
+    _a_id, a_headers = user_a
+    for p in (100, 200, 300, 400, 500):
+        _create_sold(client, a_headers, p, category="Recovery", age_days=100)
+    r = client.get("/marketplace/price-history",
+                   params={"category": "Recovery"}, headers=a_headers)
+    d = r.json()
+    assert d["count"] == 0
+    assert d["enough_data"] is False
+
+
+def test_price_history_category_isolated_and_anonymous(client, user_a):
+    _a_id, a_headers = user_a
+    for p in (100, 200, 300, 400, 500):
+        _create_sold(client, a_headers, p, category="Interior")
+    r = client.get("/marketplace/price-history",
+                   params={"category": "Exterior"}, headers=a_headers)
+    d = r.json()
+    assert d["count"] == 0
+    assert set(d.keys()) == {"category", "count", "enough_data",
+                             "median", "min", "max"}
+
+def test_price_history_median_and_range(client, user_a):
+    _a_id, a_headers = user_a
+    for p in (100, 200, 300, 400, 500):
+        _create_sold(client, a_headers, p)
+    r = client.get("/marketplace/price-history",
+                   params={"category": "Wheels & Tires"}, headers=a_headers)
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["count"] == 5
+    assert d["enough_data"] is True
+    assert d["median"] == 300
+    assert d["min"] == 100
+    assert d["max"] == 500
 def test_verified_seller_badge_shows(client, user_a, user_b):
     _a_id, a_headers = user_a
     b_id, b_headers = user_b

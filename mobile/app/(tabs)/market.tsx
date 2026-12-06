@@ -13,6 +13,7 @@ import {
   listMarketplace, createListing, updateListing, deleteListing, markListingSold, getListing,
   listMyListings, repostListing, photoUrl, MARKET_CATEGORIES, MARKET_CONDITIONS, reportListing, REPORT_REASONS,
   listSavedSearches, saveSearch, deleteSavedSearch, listFavorites, favoriteListing, unfavoriteListing, updateListingPrice,
+  getPriceHistory,
 } from '../marketApi.js';
 
 // Rotating marketplace header banners (bundled assets).
@@ -94,6 +95,7 @@ export default function MarketScreen() {
   const [myUserId, setMyUserId] = useState(null);
   const [userIdLoaded, setUserIdLoaded] = useState(false);
   const [selected, setSelected] = useState(null);
+  const [priceHistory, setPriceHistory] = useState(null);
   const [showPriceEdit, setShowPriceEdit] = useState(false);
   const [favIds, setFavIds] = useState([]);
   const [priceDraft, setPriceDraft] = useState('');
@@ -222,6 +224,15 @@ export default function MarketScreen() {
 
   useEffect(() => { if (myUserId) loadFavorites(); }, [myUserId, loadFavorites]);
 
+  useEffect(() => {
+    if (!showCreate) return;
+    let cancelled = false;
+    getPriceHistory(cCategory)
+      .then((h) => { if (!cancelled) setPriceHistory(h); })
+      .catch(() => { if (!cancelled) setPriceHistory(null); });
+    return () => { cancelled = true; };
+  }, [showCreate, cCategory]);
+
   useEffect(() => { setLoading(true); load(); }, [load]);
 
   const loadMine = useCallback(async () => {
@@ -272,7 +283,7 @@ export default function MarketScreen() {
     setCPhotos([]); setCTitle(''); setCPrice('');
     setCCategory('Other'); setCDesc(''); setCContact('');
     setCCondition(''); setConditionError('');
-    setCObo(false); setCTrades(false);
+    setCObo(false); setCTrades(false); setPriceHistory(null);
     setEditing(null); setTitleError('');
   };
 
@@ -941,6 +952,11 @@ export default function MarketScreen() {
               <Text style={styles.flabel}>Price</Text>
               <TextInput style={styles.field} placeholder="$ 0" placeholderTextColor="#8e8e93"
                 value={cPrice} onChangeText={setCPrice} keyboardType="decimal-pad" />
+              {priceHistory && (priceHistory.enough_data ? (
+                <Text style={styles.priceHint}>Recent sales in {cCategory}: median {formatPrice(priceHistory.median)} · range {formatPrice(priceHistory.min)}–{formatPrice(priceHistory.max)} ({priceHistory.count} sold in the last 90 days)</Text>
+              ) : (
+                <Text style={styles.priceHint}>Not enough data yet</Text>
+              ))}
               <Text style={styles.flabel}>Price options</Text>
               <View style={styles.catWrap}>
                 <TouchableOpacity onPress={() => setCObo(!cObo)}
@@ -1035,6 +1051,7 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  priceHint: { color: '#8e8e93', fontSize: 12, marginHorizontal: 18, marginTop: 6 },
   verifiedBadge: { color: '#d4af37', fontWeight: '700' },
   editPriceBtn: { borderWidth: 1, borderColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
   editPriceBtnText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },

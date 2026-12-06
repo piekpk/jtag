@@ -2923,6 +2923,29 @@ def unfavorite_listing(listing_id: int, db: Session = Depends(get_db),
     db.commit()
     return {"favorited": False}
 
+PRICE_HISTORY_DAYS = 90
+PRICE_HISTORY_MIN_SAMPLE = 5
+
+
+@app.get("/marketplace/price-history")
+def price_history(category: str, db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    cutoff = datetime.utcnow() - timedelta(days=PRICE_HISTORY_DAYS)
+    prices = [p for (p,) in (db.query(MarketListing.price)
+                             .filter(MarketListing.category == category,
+                                     MarketListing.is_sold == True,
+                                     MarketListing.created_at >= cutoff)
+                             .all())]
+    count = len(prices)
+    if count < PRICE_HISTORY_MIN_SAMPLE:
+        return {"category": category, "count": count, "enough_data": False,
+                "median": None, "min": None, "max": None}
+    prices.sort()
+    n = len(prices)
+    mid = n // 2
+    median = prices[mid] if n % 2 else (prices[mid - 1] + prices[mid]) / 2
+    return {"category": category, "count": count, "enough_data": True,
+            "median": round(median, 2), "min": prices[0], "max": prices[-1]}
 
 @app.get("/marketplace/{listing_id}")
 def get_listing(listing_id: int, db: Session = Depends(get_db),
