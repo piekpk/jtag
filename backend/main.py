@@ -173,6 +173,23 @@ def _ensure_x_id_column():
     finally:
         conn.close()
 
+def _ensure_user_created_at_column():
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)")]
+        if "created_at" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN created_at DATETIME")
+            conn.commit()
+            print("Migration: added created_at column to users")
+        conn.execute(
+            "UPDATE users SET created_at = "
+            "(SELECT MIN(created_at) FROM market_listings "
+            "WHERE market_listings.user_id = users.id) "
+            "WHERE created_at IS NULL")
+        conn.commit()
+    finally:
+        conn.close()
+
 def _ensure_favorite_price_snapshot_column():
     conn = get_raw_db()
     try:
@@ -300,6 +317,7 @@ _ensure_fcm_token_column()
 _ensure_google_sub_column()
 _ensure_facebook_id_column()
 _ensure_x_id_column()
+_ensure_user_created_at_column()
 _ensure_favorite_price_snapshot_column()
 _ensure_listing_offer_columns()
 _ensure_listing_condition_column()
@@ -2641,6 +2659,7 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
     return {
         "id": l.id, "user_id": l.user_id,
         "seller_name": _owner_name(db, l.user_id),
+        "seller_verified": _seller_verified(db, l.user_id),
         "photo_url": l.photo_url, "photo_urls": _photo_urls(l),
         "title": l.title, "price": l.price,
         "description": l.description, "contact_info": l.contact_info,
@@ -2653,6 +2672,25 @@ def _listing_dict(db: Session, l: MarketListing) -> dict:
         "seller_rig_private": settings.get("private") is True,
     }
 
+
+SELLER_VERIFIED_MIN_AGE_DAYS = 90
+
+
+def _seller_verified(db: Session, user_id: int) -> bool:
+    seller = db.query(User).filter(User.id == user_id).first()
+    if not seller or seller.is_banned:
+        return False
+    if not seller.created_at:
+        return False
+    if seller.created_at > datetime.utcnow() - timedelta(days=SELLER_VERIFIED_MIN_AGE_DAYS):
+        return False
+    sold = (db.query(MarketListing)
+            .filter(MarketListing.user_id == user_id,
+                    MarketListing.is_sold == True)
+            .count())
+    return sold >= 1
+
+
 LISTING_EXPIRY_DAYS = 30
 
 
@@ -2660,6 +2698,7 @@ def _listing_expired(l: MarketListing) -> bool:
     if not l.created_at:
         return False
     return l.created_at < datetime.utcnow() - timedelta(days=LISTING_EXPIRY_DAYS)
+
 
 @app.post("/marketplace")
 def create_listing(photo: UploadFile = File(None), photos: List[UploadFile] = File(None),

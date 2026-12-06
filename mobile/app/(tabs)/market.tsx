@@ -504,13 +504,12 @@ export default function MarketScreen() {
             <Text style={styles.title} numberOfLines={1}>{l.title}</Text>
             <Text style={styles.price}>{formatPrice(l.price)}{l.is_obo ? ' OBO' : ''}</Text>
           </View>
-          <Text style={styles.meta}>{l.seller_name} · {timeAgo(l.created_at)}</Text>
+          <Text style={styles.meta}>{l.seller_name}{l.seller_verified && <Text style={styles.verifiedBadge}> ✓ Verified</Text>} · {timeAgo(l.created_at)}</Text>
 
           {distanceLabel(l) && l.user_id !== myUserId && <Text style={styles.distText}>{distanceLabel(l)}</Text>}
           {!!l.condition && (
             <View style={styles.condBadge}><Text style={styles.condBadgeText}>{l.condition}</Text></View>
           )}
-
           <Text style={styles.desc} numberOfLines={2}>{l.description}</Text>
           <View style={styles.sellerRow}>
             <View style={styles.avatar}>
@@ -772,10 +771,10 @@ export default function MarketScreen() {
                   </View>
                   {selected.seller_has_rig ? (
                     <Text style={styles.sellerLink} onPress={() => openSellerRig(selected)}>
-                      {selected.seller_name}
+                      {selected.seller_name}{selected.seller_verified && <Text style={styles.verifiedBadge}> ✓ Verified</Text>}
                     </Text>
                   ) : (
-                    <Text style={styles.meta}>{selected.seller_name}</Text>
+                    <Text style={styles.meta}>{selected.seller_name}{selected.seller_verified && <Text style={styles.verifiedBadge}> ✓ Verified</Text>}</Text>
                   )}
                   <Text style={styles.meta}>
                     {timeAgo(selected.created_at)} · {selected.category}
@@ -1036,6 +1035,7 @@ const styles = StyleSheet.create({
   avatarText: { color: '#121212', fontWeight: '800', fontSize: 13 },
   sname: { fontSize: 13, color: '#e6e6e6', fontWeight: '600', flex: 1 },
   mineTag: { color: '#8e8e93', fontSize: 12, fontStyle: 'italic' },
+  verifiedBadge: { color: '#d4af37', fontWeight: '700' },
   editPriceBtn: { borderWidth: 1, borderColor: '#d4af37', borderRadius: 10, padding: 13, alignItems: 'center', marginTop: 14 },
   editPriceBtnText: { color: '#d4af37', fontWeight: '700', fontSize: 14 },
   heartBtn: { position: 'absolute', top: 8, left: 8, width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(0,0,0,0.55)', alignItems: 'center', justifyContent: 'center' },

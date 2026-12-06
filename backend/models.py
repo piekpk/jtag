@@ -21,6 +21,7 @@ class User(Base):
     google_sub = Column(String, nullable=True, unique=True)  # Google account ID for Sign in with Google
     facebook_id = Column(String, nullable=True, unique=True)  # Facebook user ID for Login with Facebook
     x_id = Column(String, nullable=True, unique=True)  # X (Twitter) user ID for Sign in with X
+    created_at = Column(DateTime, nullable=True, default=datetime.utcnow)
 
 
 # --- Duck Game Models ---
