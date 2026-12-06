@@ -75,6 +75,53 @@ class SquadDetailResponse(SquadResponse):
     members: list[SquadMemberDetail] = []
 
 
+class SquadUpdate(BaseModel):
+    """Leader-only squad edit (S5.1, #50). All fields optional; only
+    the fields sent are changed."""
+
+    name: Optional[str] = None
+    description: Optional[str] = None
+    avatar_url: Optional[str] = None
+    is_private: Optional[bool] = None
+
+
+class SquadTransfer(BaseModel):
+    user_id: int
+
+
+class SquadFeedEvent(BaseModel):
+    """One entry in a squad's activity feed (S6.1, #52). Events are
+    derived from existing tables; like the other squad payloads, this
+    carries a display name and never an email."""
+
+    type: str  # member_joined | duck_drop_created | duck_claimed | duck_given
+    user_id: int
+    display_name: Optional[str] = None
+    created_at: Optional[datetime] = None
+    detail: str
+
+
+class SquadInviteCreate(BaseModel):
+    user_id: int
+
+
+class SquadInviteResponse(BaseModel):
+    """One squad invite. Like SquadMemberDetail, it carries display
+    names only -- never an email address."""
+
+    id: int
+    squad_id: int
+    squad_name: Optional[str] = None
+    invited_user_id: int
+    invited_by: int
+    inviter_display_name: Optional[str] = None
+    status: str
+    created_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
 class RigCreate(BaseModel):
     year: Optional[int] = None
     make: Optional[str] = None
