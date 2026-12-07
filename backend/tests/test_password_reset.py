@@ -241,7 +241,7 @@ def test_confirm_wrong_code_is_rejected_and_keeps_pin(app, db, user, outbox):
     # Arrange
     _request(app, db, "reset-me@example.com")
     # Act / Assert
-    with pytest.raises(HTTPException, match="Incorrect code"):
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _confirm(app, db, "reset-me@example.com", _wrong_code(_code_from(outbox)), "new-password")
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)
@@ -301,11 +301,11 @@ def test_confirm_fifth_wrong_attempt_invalidates_code(app, db, user, outbox):
     wrong = _wrong_code(real_code)
     # Act: the first four wrong guesses keep the code alive...
     for _ in range(app.VERIFICATION_PIN_MAX_ATTEMPTS - 1):
-        with pytest.raises(HTTPException, match="Incorrect code"):
+        with pytest.raises(HTTPException, match="Invalid or expired reset code"):
             _confirm(app, db, "reset-me@example.com", wrong, "new-password")
     assert db.query(app.VerificationPin).count() == 1
     # ...the fifth wrong guess invalidates it.
-    with pytest.raises(HTTPException, match="Too many incorrect attempts"):
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _confirm(app, db, "reset-me@example.com", wrong, "new-password")
     assert db.query(app.VerificationPin).count() == 0
     # Assert: even the correct code no longer works — and the failure is
@@ -405,7 +405,7 @@ def test_re_request_after_cooldown_invalidates_previous_code(app, db, user, outb
     second_code = _code_from(outbox, 1)
     assert len(outbox) == 2
     # Assert: the first code is dead (it no longer matches the live PIN)...
-    with pytest.raises(HTTPException, match="Incorrect code"):
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _confirm(app, db, "reset-me@example.com", first_code, "new-password")
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)
@@ -423,7 +423,7 @@ def test_re_request_does_not_reset_attempt_budget(app, db, user, outbox):
     first_code = _code_from(outbox, 0)
     wrong = _wrong_code(first_code)
     for _ in range(app.VERIFICATION_PIN_MAX_ATTEMPTS - 1):
-        with pytest.raises(HTTPException, match="Incorrect code"):
+        with pytest.raises(HTTPException, match="Invalid or expired reset code"):
             _confirm(app, db, "reset-me@example.com", wrong, "new-password")
     assert db.query(app.VerificationPin).one().attempts == 4
     # Age the PIN past the cooldown so a re-request is allowed.
@@ -439,7 +439,7 @@ def test_re_request_does_not_reset_attempt_budget(app, db, user, outbox):
     # so one more wrong guess invalidates it instead of granting 5 fresh.
     new_pin_row = db.query(app.VerificationPin).one()
     assert new_pin_row.attempts == 4
-    with pytest.raises(HTTPException, match="Too many incorrect attempts"):
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _confirm(app, db, "reset-me@example.com", _wrong_code(second_code), "new-password")
     assert db.query(app.VerificationPin).count() == 0
 
@@ -528,7 +528,7 @@ def test_verify_wrong_code_is_rejected_and_counts_attempt(app, db, user, outbox)
     # Arrange
     _request(app, db, "reset-me@example.com")
     # Act / Assert
-    with pytest.raises(HTTPException, match="Incorrect code"):
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _verify(app, db, "reset-me@example.com", _wrong_code(_code_from(outbox)))
     db.refresh(user)
     assert app.pwd_context.verify("old-password", user.hashed_password)
@@ -580,11 +580,11 @@ def test_verify_fifth_wrong_attempt_invalidates_code(app, db, user, outbox):
     wrong = _wrong_code(real_code)
     # Act: the first four wrong guesses keep the code alive...
     for _ in range(app.VERIFICATION_PIN_MAX_ATTEMPTS - 1):
-        with pytest.raises(HTTPException, match="Incorrect code"):
+        with pytest.raises(HTTPException, match="Invalid or expired reset code"):
             _verify(app, db, "reset-me@example.com", wrong)
     assert db.query(app.VerificationPin).count() == 1
     # ...the fifth wrong guess invalidates it.
-    with pytest.raises(HTTPException, match="Too many incorrect attempts"):
+    with pytest.raises(HTTPException, match="Invalid or expired reset code"):
         _verify(app, db, "reset-me@example.com", wrong)
     assert db.query(app.VerificationPin).count() == 0
     # Assert: even the correct code no longer verifies — and the failure

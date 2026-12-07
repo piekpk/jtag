@@ -1186,16 +1186,24 @@ def verify_password_reset_code(body: PasswordResetVerifyCodeRequest, db: Session
     if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
         db.delete(pin_row)
         db.commit()
-        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+        # Same generic failure as an unknown email: a distinct
+        # "too many attempts" message would reveal the email is registered
+        # and had a live code (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     code = (body.code or "").strip()
     if not pwd_context.verify(code, pin_row.pin_hash):
         pin_row.attempts += 1
         if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
             db.delete(pin_row)
             db.commit()
-            raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+            # Same generic failure as an unknown email: a distinct
+            # "too many attempts" message would reveal the email is
+            # registered and had a live code (piekpk review #117).
+            raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
         db.commit()
-        raise HTTPException(status_code=400, detail="Incorrect code. Please try again.")
+        # Same generic failure as an unknown email: a distinct wrong-code
+        # message would reveal the email is registered (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     return {"detail": "Reset code verified."}
 
 
@@ -1241,7 +1249,10 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
     if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
         db.delete(pin_row)
         db.commit()
-        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+        # Same generic failure as an unknown email: a distinct
+        # "too many attempts" message would reveal the email is registered
+        # and had a live code (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     if not (body.new_password or "").strip():
         raise HTTPException(status_code=400, detail="Enter a new password.")
     code = (body.code or "").strip()
@@ -1250,9 +1261,14 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
         if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
             db.delete(pin_row)
             db.commit()
-            raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+            # Same generic failure as an unknown email: a distinct
+            # "too many attempts" message would reveal the email is
+            # registered and had a live code (piekpk review #117).
+            raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
         db.commit()
-        raise HTTPException(status_code=400, detail="Incorrect code. Please try again.")
+        # Same generic failure as an unknown email: a distinct wrong-code
+        # message would reveal the email is registered (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
     db.delete(pin_row)
     user.hashed_password = pwd_context.hash(body.new_password)
     db.commit()
