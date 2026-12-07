@@ -372,6 +372,16 @@ def test_confirm_empty_new_password_is_rejected_and_keeps_pin(app, db, user, out
     assert app.pwd_context.verify("brand-new-password", user.hashed_password)
 
 
+def test_confirm_empty_new_password_same_message_for_unknown_email(app, db):
+    # Regression (piekpk review #117): the blank-password check used to sit
+    # after the user/PIN/expiry checks, so it only fired when a live PIN
+    # existed — "Enter a new password." meant registered, generic meant not.
+    # Checked first, it answers the same for an unknown email as for a real
+    # one, so a blank password can never probe registration.
+    with pytest.raises(HTTPException, match="Enter a new password"):
+        _confirm(app, db, "nobody-here@example.com", "123456", "   ")
+
+
 # ---------------------------------------------------------------------------
 # Re-request: throttled inside the cooldown, new code after it
 # ---------------------------------------------------------------------------

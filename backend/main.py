@@ -1219,6 +1219,13 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
     strength rules, so reset does not either — only that the new password
     is non-empty (and the app asks for it twice).
     """
+    # Blank-password check sits above the user lookup: it used to sit after
+    # the user/PIN/expiry checks, so it only fired when a live PIN existed
+    # and "Enter a new password." leaked that the email was registered
+    # (piekpk review #117). Checked first, it answers the same for any
+    # email, registered or not.
+    if not (body.new_password or "").strip():
+        raise HTTPException(status_code=400, detail="Enter a new password.")
     email = (body.email or "").strip().lower()
     user = db.query(User).filter(User.email == email).first()
     if not user:
@@ -1253,8 +1260,6 @@ def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depe
         # "too many attempts" message would reveal the email is registered
         # and had a live code (piekpk review #117).
         raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
-    if not (body.new_password or "").strip():
-        raise HTTPException(status_code=400, detail="Enter a new password.")
     code = (body.code or "").strip()
     if not pwd_context.verify(code, pin_row.pin_hash):
         pin_row.attempts += 1
