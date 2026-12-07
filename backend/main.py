@@ -4,12 +4,15 @@ import json
 import random
 import secrets
 import re
+import requests
+import smtplib
 import sqlite3
+from email.message import EmailMessage
 from typing import List, Optional
 from datetime import datetime, timedelta
 from uuid import uuid4
 from math import radians, cos, sin, asin, sqrt
-from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Header, BackgroundTasks
+from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Header, BackgroundTasks, Request
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 import jwt
@@ -21,7 +24,7 @@ from passlib.context import CryptContext
 from pydantic import BaseModel
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
-from models import Base, User, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Favorite, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, SquadInvite, RigProfile
+from models import Base, User, VerificationPin, FailedLoginAttempt, PasswordResetPinIssue, DuckType, UserDuck, DuckGive, DuckDrop, DropClaim, Trade, UserMilestone, Milestone, PhotoReaction, MarketListing, Favorite, SavedSearch, ListingReport, Notification, Meetup, MeetupRsvp, PlaceSearch, SosRequest, SosResponse, AdminAuditLog, Squad, SquadMember, SquadInvite, RigProfile
 from schemas import UserProfileUpdate, UserProfileResponse, UserCreate, SquadCreate, SquadResponse, SquadDetailResponse, SquadMemberDetail, SquadUpdate, SquadTransfer, SquadInviteCreate, SquadInviteResponse, SquadFeedEvent, RigCreate, RigResponse
 from meetup_parse import parse_meetup_note
 import duck_ai
@@ -29,6 +32,12 @@ import profanity
 import holiday_ducks
 import jtapbot
 import fcm_direct
+from dotenv import load_dotenv
+
+# Load backend/.env (SMTP, hCaptcha, secrets) when present. Without this,
+# os.environ below reads only the process environment and .env is ignored,
+# so SMTP/HCaptcha stay empty and email sending reports "not configured".
+load_dotenv()
 
 # Password hashing setup
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
@@ -241,6 +250,19 @@ def _ensure_listing_photos_column():
     finally:
         conn.close()
 
+def _ensure_email_verified_column():
+    """Lightweight migration: add users.email_verified to DBs created before the column existed."""
+    conn = get_raw_db()
+    try:
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)")]
+        if "email_verified" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email_verified BOOLEAN DEFAULT 0")
+            conn.commit()
+            print("Migration: added users.email_verified column.")
+    finally:
+        conn.close()
+
+
 def _install_duck_sprites():
     """Copy the bundled duck sprite library into the uploads dir.
 
@@ -322,6 +344,7 @@ _ensure_favorite_price_snapshot_column()
 _ensure_listing_offer_columns()
 _ensure_listing_condition_column()
 _ensure_listing_photos_column()
+_ensure_email_verified_column()
 _install_duck_sprites()
 _bootstrap_admins()
 
@@ -457,6 +480,246 @@ class XAuthRequest(BaseModel):
     access_token: str
 
 
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+    # hCaptcha token, only needed once the account/IP has tripped the
+    # failed-login threshold (issue #101). Omitted otherwise.
+    captcha_token: Optional[str] = None
+
+
+class VerifyEmailCodeRequest(BaseModel):
+    code: str
+
+
+class PasswordResetRequest(BaseModel):
+    email: str
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    email: str
+    code: str
+    new_password: str
+
+
+class PasswordResetVerifyCodeRequest(BaseModel):
+    email: str
+    code: str
+
+
+# --- Email verification (SMTP) ---
+# Verification codes are sent from a dedicated Gmail account via SMTP.
+# All settings come from env vars; see backend/.env.example. Nothing is
+# sent until SMTP_HOST/SMTP_USER/SMTP_PASS are set.
+SMTP_HOST = os.environ.get("SMTP_HOST", "").strip()
+SMTP_USER = os.environ.get("SMTP_USER", "").strip()
+SMTP_PASS = os.environ.get("SMTP_PASS", os.environ.get("SMTP_PASSWORD", "")).strip()
+SMTP_FROM = os.environ.get("SMTP_FROM", SMTP_USER or "").strip()
+
+
+def _smtp_port() -> int:
+    try:
+        return int(os.environ.get("SMTP_PORT", "587"))
+    except ValueError:
+        return 587
+
+
+SMTP_PORT = _smtp_port()
+
+
+def _smtp_configured() -> bool:
+    return bool(SMTP_HOST and SMTP_USER and SMTP_PASS)
+
+
+def _send_email(to_email: str, subject: str, body: str) -> None:
+    """Send one plain-text email via the configured SMTP server (STARTTLS).
+
+    Raises HTTPException 500 when SMTP is not configured, 502 when the
+    server rejects the send. Kept as a module-level function so tests can
+    monkeypatch it without touching the network.
+    """
+    if not _smtp_configured():
+        raise HTTPException(status_code=500, detail="Email sending is not configured on the server")
+    msg = EmailMessage()
+    msg["From"] = SMTP_FROM or SMTP_USER
+    msg["To"] = to_email
+    msg["Subject"] = subject
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASS)
+            server.send_message(msg)
+    except (smtplib.SMTPException, OSError) as exc:
+        print(f"[email] SMTP send failed: {exc}")
+        raise HTTPException(status_code=502, detail="Could not send email. Please try again later.")
+
+
+# Email verification PINs: 6 digits, bcrypt-hashed, 15-minute expiry,
+# at most 5 verification attempts. One active PIN per user + purpose;
+# re-requesting a code invalidates the previous one.
+VERIFICATION_PIN_TTL_MINUTES = 15
+VERIFICATION_PIN_MAX_ATTEMPTS = 5
+
+
+def _generate_pin() -> str:
+    """A 6-digit numeric code (leading zeros allowed)."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def _issue_verification_pin(db: Session, user: User, purpose: str) -> str:
+    """Invalidate any live PIN for this user+purpose, then issue a fresh one.
+    Returns the plain-text PIN (only the bcrypt hash is stored).
+
+    The fresh PIN inherits the live PIN's attempt count: re-requesting a
+    code must not hand out a fresh 5 guesses (reset-flow brute force).
+    Only a live (unexpired) PIN's attempts carry over; an expired PIN's
+    budget died with it, so a code re-requested after expiry starts at 0.
+    """
+    now = datetime.utcnow()
+    live_pin = (
+        db.query(VerificationPin)
+        .filter(
+            VerificationPin.user_id == user.id,
+            VerificationPin.purpose == purpose,
+            VerificationPin.used_at.is_(None),
+            VerificationPin.expires_at >= now,
+        )
+        .order_by(VerificationPin.created_at.desc())
+        .first()
+    )
+    carried_attempts = live_pin.attempts if live_pin else 0
+    db.query(VerificationPin).filter(
+        VerificationPin.user_id == user.id,
+        VerificationPin.purpose == purpose,
+        VerificationPin.used_at.is_(None),
+    ).delete(synchronize_session=False)
+    pin = _generate_pin()
+    db.add(VerificationPin(
+        user_id=user.id,
+        purpose=purpose,
+        pin_hash=pwd_context.hash(pin),
+        expires_at=now + timedelta(minutes=VERIFICATION_PIN_TTL_MINUTES),
+        attempts=carried_attempts,
+    ))
+    db.commit()
+    return pin
+
+
+# --- Login CAPTCHA (issue #101) ---
+# After CAPTCHA_FAILED_ATTEMPT_THRESHOLD failed password logins for an
+# account (email) or a client IP inside the recent window
+# (CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES), /login requires a valid
+# hCaptcha token, verified server-side against hCaptcha's siteverify
+# API. Failures older than the window no longer count. A successful
+# login clears the failed-attempt counter for that email and IP.
+# All settings come from env vars; see backend/.env.example.
+HCAPTCHA_SITE_KEY = os.environ.get("HCAPTCHA_SITE_KEY", "").strip()
+HCAPTCHA_SECRET_KEY = os.environ.get("HCAPTCHA_SECRET_KEY", "").strip()
+CAPTCHA_FAILED_ATTEMPT_THRESHOLD = 5
+# Failed logins only gate the login while they are recent: a single wrong
+# password hours after earlier failures must not trigger the CAPTCHA.
+# The window matches the verification-PIN lifetime (15 minutes).
+CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES = VERIFICATION_PIN_TTL_MINUTES
+HCAPTCHA_VERIFY_URL = "https://hcaptcha.com/siteverify"
+
+
+def _client_ip(request: Optional[Request]) -> str:
+    """Best-effort client IP for the CAPTCHA gate.
+
+    The app sits behind ngrok, so request.client is the tunnel itself;
+    prefer X-Forwarded-For when present. Take the LAST hop (the peer
+    closest to us), not the first: the first hop is client-controlled
+    and trivially spoofed, while the last hop is the one our proxy saw.
+    """
+    if request is None:
+        return "unknown"
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        last = forwarded.split(",")[-1].strip()
+        if last:
+            return last
+    client = request.client
+    return client.host if client else "unknown"
+
+
+def _failed_login_count(db: Session, email: str, ip_address: str) -> int:
+    """Failed password logins for this account or this IP inside the
+    recent window, since the last successful login. Either side tripping
+    the threshold gates the login. Failures older than
+    CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES no longer count, so one wrong
+    password long after earlier failures does not trigger the CAPTCHA."""
+    since = datetime.utcnow() - timedelta(minutes=CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES)
+    return (
+        db.query(FailedLoginAttempt)
+        .filter(
+            or_(
+                FailedLoginAttempt.email == email,
+                FailedLoginAttempt.ip_address == ip_address,
+            ),
+            FailedLoginAttempt.attempted_at >= since,
+        )
+        .count()
+    )
+
+
+def _record_failed_login(db: Session, email: str, ip_address: str) -> None:
+    db.add(FailedLoginAttempt(email=email, ip_address=ip_address))
+    db.commit()
+
+
+def _clear_failed_logins(db: Session, email: str, ip_address: str) -> None:
+    """Reset the counter for an account and IP after a successful login."""
+    db.query(FailedLoginAttempt).filter(
+        or_(
+            FailedLoginAttempt.email == email,
+            FailedLoginAttempt.ip_address == ip_address,
+        )
+    ).delete(synchronize_session=False)
+    db.commit()
+
+
+def _clear_failed_logins_for_email(db: Session, email: str) -> None:
+    """Clear the failed-login counter for an account after a successful
+    password reset, so the user is not still CAPTCHA-gated afterwards.
+    Email only: the reset proves ownership of the email, not of the IP."""
+    db.query(FailedLoginAttempt).filter(
+        FailedLoginAttempt.email == email
+    ).delete(synchronize_session=False)
+    db.commit()
+
+
+def _captcha_configured() -> bool:
+    return bool(HCAPTCHA_SECRET_KEY)
+
+
+def _verify_hcaptcha(token: str, remote_ip: Optional[str]) -> bool:
+    """Verify an hCaptcha token server-side. Fails closed: any transport
+    error, non-200 response, or success=false counts as not verified.
+    Kept as a module-level function so tests can monkeypatch it without
+    touching the network.
+    """
+    if not token:
+        return False
+    try:
+        resp = requests.post(
+            HCAPTCHA_VERIFY_URL,
+            data={
+                "secret": HCAPTCHA_SECRET_KEY,
+                "response": token,
+                "remoteip": remote_ip or "",
+            },
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        print(f"[auth/captcha] siteverify request failed: {exc}")
+        return False
+    if resp.status_code != 200:
+        print(f"[auth/captcha] siteverify rejected: {resp.status_code} {resp.text[:200]}")
+        return False
+    return bool(resp.json().get("success"))
+
+
 # --- Auth Endpoints ---
 @app.post("/signup", response_model=AuthResponse)
 def signup(user: UserCreate, db: Session = Depends(get_db)):
@@ -481,19 +744,54 @@ def signup(user: UserCreate, db: Session = Depends(get_db)):
         profile_picture_url=new_user.profile_picture_url,
         settings=new_user.settings,
         is_admin=new_user.is_admin,
+        email_verified=new_user.email_verified,
         access_token=create_access_token(new_user.id),
     )
 
 @app.post("/login", response_model=AuthResponse)
-def login(user_credentials: UserCreate, db: Session = Depends(get_db)):
-    normalized_email = user_credentials.email.strip().lower()
+def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    """Password login, gated by hCaptcha after repeated failures (issue #101).
+
+    After CAPTCHA_FAILED_ATTEMPT_THRESHOLD failed logins for this account
+    or this client IP inside the recent window
+    (CAPTCHA_FAILED_ATTEMPT_WINDOW_MINUTES), the login is rejected with
+    captcha_required until a valid hCaptcha token is supplied (verified
+    server-side). A successful login clears the failed-attempt counter
+    for the account and the IP.
+    """
+    normalized_email = (body.email or "").strip().lower()
+    ip_address = _client_ip(request)
+
+    if _failed_login_count(db, normalized_email, ip_address) >= CAPTCHA_FAILED_ATTEMPT_THRESHOLD:
+        token = (body.captcha_token or "").strip()
+        if not token:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "message": "Too many failed login attempts. Complete the CAPTCHA and try again.",
+                    "captcha_required": True,
+                },
+            )
+        if not _captcha_configured():
+            raise HTTPException(status_code=500, detail="CAPTCHA verification is not configured on the server")
+        if not _verify_hcaptcha(token, ip_address):
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "message": "CAPTCHA verification failed. Please try again.",
+                    "captcha_required": True,
+                },
+            )
+
     user = db.query(User).filter(User.email == normalized_email).first()
-    
-    if not user or not pwd_context.verify(user_credentials.password, user.hashed_password):
+
+    if not user or not pwd_context.verify(body.password, user.hashed_password):
+        _record_failed_login(db, normalized_email, ip_address)
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if getattr(user, "is_banned", False):
         raise HTTPException(status_code=403, detail="This account has been banned")
 
+    _clear_failed_logins(db, normalized_email, ip_address)
     _check_holiday_ducks(db, user)
 
     return AuthResponse(
@@ -502,8 +800,18 @@ def login(user_credentials: UserCreate, db: Session = Depends(get_db)):
         profile_picture_url=user.profile_picture_url,
         settings=user.settings,
         is_admin=user.is_admin,
+        email_verified=user.email_verified,
         access_token=create_access_token(user.id),
     )
+
+
+@app.get("/auth/captcha/site-key")
+def get_captcha_site_key():
+    """The hCaptcha site key the mobile app needs to render the challenge
+    widget. Null until HCAPTCHA_SITE_KEY is set (see backend/.env.example).
+    The site key is public by design, so this endpoint is unauthenticated;
+    the secret key is never served and is only used server-side."""
+    return {"site_key": HCAPTCHA_SITE_KEY or None, "configured": bool(HCAPTCHA_SITE_KEY)}
 
 @app.post("/auth/google", response_model=AuthResponse)
 def auth_google(body: GoogleAuthRequest, db: Session = Depends(get_db)):
@@ -557,6 +865,7 @@ def auth_google(body: GoogleAuthRequest, db: Session = Depends(get_db)):
         profile_picture_url=user.profile_picture_url,
         settings=user.settings,
         is_admin=user.is_admin,
+        email_verified=user.email_verified,
         access_token=create_access_token(user.id),
     )
 
@@ -615,7 +924,8 @@ def auth_facebook(body: FacebookAuthRequest, db: Session = Depends(get_db)):
         profile_picture_url=user.profile_picture_url,
         settings=user.settings,
         is_admin=user.is_admin,
-        access_token=create_access_token(data={"sub": str(user.id)}),
+        email_verified=user.email_verified,
+        access_token=create_access_token(user.id),
     )
 
 @app.post("/auth/x", response_model=AuthResponse)
@@ -675,8 +985,302 @@ def auth_x(body: XAuthRequest, db: Session = Depends(get_db)):
         profile_picture_url=user.profile_picture_url,
         settings=user.settings,
         is_admin=user.is_admin,
-        access_token=create_access_token(data={"sub": str(user.id)}),
+        email_verified=user.email_verified,
+        access_token=create_access_token(user.id),
     )
+
+
+# --- Email Verification Endpoints ---
+@app.post("/auth/email-verification/request")
+def request_email_verification_code(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Email a 6-digit verification code to the logged-in user's email address.
+
+    Re-requesting a code invalidates the previous one. The code expires
+    after 15 minutes. Returns 400 when the email is already verified.
+    """
+    if getattr(current_user, "email_verified", False):
+        raise HTTPException(status_code=400, detail="Email is already verified")
+    if not _smtp_configured():
+        raise HTTPException(status_code=500, detail="Email sending is not configured on the server")
+    pin = _issue_verification_pin(db, current_user, purpose="verify")
+    _send_email(
+        current_user.email,
+        "Your Jtap verification code",
+        f"Your Jtap verification code is: {pin}\n\n"
+        f"It expires in {VERIFICATION_PIN_TTL_MINUTES} minutes. "
+        "If you didn't ask for this code, you can ignore this email.",
+    )
+    return {"detail": "Verification code sent", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
+
+
+@app.post("/auth/email-verification/verify")
+def verify_email_verification_code(body: VerifyEmailCodeRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Check a verification code. On success the user's email is marked verified.
+
+    A code issued for another purpose (e.g. a password-reset code) never
+    verifies here. Wrong codes count toward 5 attempts; the 5th wrong
+    attempt invalidates the code, and expired codes must be re-requested.
+    """
+    pin_row = (
+        db.query(VerificationPin)
+        .filter(
+            VerificationPin.user_id == current_user.id,
+            VerificationPin.purpose == "verify",
+            VerificationPin.used_at.is_(None),
+        )
+        .order_by(VerificationPin.created_at.desc())
+        .first()
+    )
+    if not pin_row:
+        raise HTTPException(status_code=400, detail="No verification code found. Request a new code.")
+    if pin_row.expires_at < datetime.utcnow():
+        db.delete(pin_row)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Verification code expired. Request a new code.")
+    if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+        db.delete(pin_row)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+    code = (body.code or "").strip()
+    if not pwd_context.verify(code, pin_row.pin_hash):
+        pin_row.attempts += 1
+        if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+            db.delete(pin_row)
+            db.commit()
+            raise HTTPException(status_code=400, detail="Too many incorrect attempts. Request a new code.")
+        db.commit()
+        raise HTTPException(status_code=400, detail="Incorrect code. Please try again.")
+    db.delete(pin_row)
+    current_user.email_verified = True
+    db.commit()
+    return {"email_verified": True}
+
+
+# --- Password Reset Endpoints (issue #99) ---
+# One generic failure for every reset-code problem that could reveal
+# whether an account exists or a code was issued (piekpk review #117):
+# an unknown email and a known email with no live code must fail with
+# the exact same message, so the endpoints can never be used to probe
+# which emails are registered.
+RESET_CODE_GENERIC_FAILURE = "Invalid or expired reset code. Request a new code."
+# Minimum gap between reset-code requests for the same email. Re-requesting
+# inside the window returns success without issuing or sending a new code,
+# so the reset flow cannot be spammed to churn through codes.
+PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS = 60
+# Per-email budget for password-reset PINs, over a rolling window (piekpk
+# review #117): the 60s cooldown and the attempt carry-over only apply
+# while a PIN is LIVE, but the wrong-code path deletes the PIN on the 5th
+# attempt — so without a budget that survives PIN deletion, an attacker
+# could loop unauthenticated (5 wrong guesses -> PIN deleted -> re-request
+# -> 5 fresh guesses) at request speed. Issuance rows live in their own
+# table (password_reset_pin_issues) precisely because the PIN row is
+# deleted. Five PINs an hour is generous for a real user (request, expire,
+# re-request a few times) and far too few to brute-force a 6-digit code
+# (5 PINs x 5 guesses = 25 guesses/hour vs 1,000,000 possibilities).
+PASSWORD_RESET_MAX_PINS_PER_HOUR = 5
+PASSWORD_RESET_PIN_ISSUE_WINDOW_MINUTES = 60
+# Reuses the Day 1 verification PIN system (purpose="reset"): the same
+# 6-digit bcrypt-hashed codes, 15-minute expiry, max 5 attempts. These
+# endpoints are unauthenticated (the user is locked out), so the request
+# endpoint never reveals whether an email is registered.
+@app.post("/auth/password-reset/request")
+def request_password_reset(body: PasswordResetRequest, db: Session = Depends(get_db)):
+    """Email a 6-digit password-reset code to the given address.
+
+    Always returns success, even when no account exists for the email
+    (no code is sent in that case), so the endpoint can never be used
+    to probe which emails are registered. Re-requesting a code
+    invalidates the previous one. Returns 500 when SMTP is not
+    configured, same as email verification.
+    """
+    email = (body.email or "").strip().lower()
+    if not _smtp_configured():
+        raise HTTPException(status_code=500, detail="Email sending is not configured on the server")
+    user = db.query(User).filter(User.email == email).first()
+    if user:
+        # Per-email throttle: a code sent very recently is still live, so
+        # don't issue (or email) another one yet. Returns the same success
+        # as the happy path, and the live code keeps its attempt count.
+        now = datetime.utcnow()
+        live_pin = (
+            db.query(VerificationPin)
+            .filter(
+                VerificationPin.user_id == user.id,
+                VerificationPin.purpose == "reset",
+                VerificationPin.used_at.is_(None),
+                VerificationPin.expires_at >= now,
+            )
+            .order_by(VerificationPin.created_at.desc())
+            .first()
+        )
+        if live_pin and (now - live_pin.created_at).total_seconds() < PASSWORD_RESET_REQUEST_COOLDOWN_SECONDS:
+            return {"detail": "If an account exists for this email, a password reset code has been sent.", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
+        # Per-email issuance budget (survives PIN deletion): count PINs
+        # issued for this user in the last hour. If the budget is spent,
+        # return the same success without issuing or emailing, so the
+        # response is indistinguishable from the happy path.
+        window_start = now - timedelta(minutes=PASSWORD_RESET_PIN_ISSUE_WINDOW_MINUTES)
+        issued_recently = (
+            db.query(PasswordResetPinIssue)
+            .filter(
+                PasswordResetPinIssue.user_id == user.id,
+                PasswordResetPinIssue.issued_at >= window_start,
+            )
+            .count()
+        )
+        if issued_recently >= PASSWORD_RESET_MAX_PINS_PER_HOUR:
+            return {"detail": "If an account exists for this email, a password reset code has been sent.", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
+        pin = _issue_verification_pin(db, user, purpose="reset")
+        db.add(PasswordResetPinIssue(user_id=user.id, issued_at=now))
+        db.commit()
+        _send_email(
+            user.email,
+            "Your Jtap password reset code",
+            f"Your Jtap password reset code is: {pin}\n\n"
+            f"It expires in {VERIFICATION_PIN_TTL_MINUTES} minutes. "
+            "If you didn't ask for this code, you can ignore this email.",
+        )
+    return {"detail": "If an account exists for this email, a password reset code has been sent.", "expires_in_minutes": VERIFICATION_PIN_TTL_MINUTES}
+
+
+@app.post("/auth/password-reset/verify-code")
+def verify_password_reset_code(body: PasswordResetVerifyCodeRequest, db: Session = Depends(get_db)):
+    """Check a password-reset code WITHOUT resetting the password.
+
+    Used by the app's reset flow so a wrong code is rejected at the code
+    step, before the user types a new password. Same rules as confirm: a
+    code issued for another purpose (e.g. an email-verification code)
+    never works here; wrong codes count toward 5 attempts; the 5th wrong
+    attempt invalidates the code; expired codes must be re-requested. On
+    success the code is NOT consumed and the password is NOT changed —
+    the app still has to call confirm with the same code and a new
+    password to actually reset it.
+    """
+    email = (body.email or "").strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        # Same generic failure as a wrong code: never reveal whether the
+        # account exists.
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    pin_row = (
+        db.query(VerificationPin)
+        .filter(
+            VerificationPin.user_id == user.id,
+            VerificationPin.purpose == "reset",
+            VerificationPin.used_at.is_(None),
+        )
+        .order_by(VerificationPin.created_at.desc())
+        .first()
+    )
+    if not pin_row:
+        # Same generic failure as an unknown email: a known email with no
+        # live code must be indistinguishable from an unknown one.
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    if pin_row.expires_at < datetime.utcnow():
+        db.delete(pin_row)
+        db.commit()
+        # Same generic failure as an unknown email or no PIN: a distinct
+        # "expired" message would reveal the email is registered and had a
+        # code issued (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+        db.delete(pin_row)
+        db.commit()
+        # Same generic failure as an unknown email: a distinct
+        # "too many attempts" message would reveal the email is registered
+        # and had a live code (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    code = (body.code or "").strip()
+    if not pwd_context.verify(code, pin_row.pin_hash):
+        pin_row.attempts += 1
+        if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+            db.delete(pin_row)
+            db.commit()
+            # Same generic failure as an unknown email: a distinct
+            # "too many attempts" message would reveal the email is
+            # registered and had a live code (piekpk review #117).
+            raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+        db.commit()
+        # Same generic failure as an unknown email: a distinct wrong-code
+        # message would reveal the email is registered (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    return {"detail": "Reset code verified."}
+
+
+@app.post("/auth/password-reset/confirm")
+def confirm_password_reset(body: PasswordResetConfirmRequest, db: Session = Depends(get_db)):
+    """Reset the password with a code emailed by /auth/password-reset/request.
+
+    A code issued for another purpose (e.g. an email-verification code)
+    never works here. Wrong codes count toward 5 attempts; the 5th wrong
+    attempt invalidates the code, and expired codes must be re-requested.
+    On success the new password replaces the old one (same bcrypt hashing
+    as signup) and the code is consumed. Signup enforces no password
+    strength rules, so reset does not either — only that the new password
+    is non-empty (and the app asks for it twice).
+    """
+    # Blank-password check sits above the user lookup: it used to sit after
+    # the user/PIN/expiry checks, so it only fired when a live PIN existed
+    # and "Enter a new password." leaked that the email was registered
+    # (piekpk review #117). Checked first, it answers the same for any
+    # email, registered or not.
+    if not (body.new_password or "").strip():
+        raise HTTPException(status_code=400, detail="Enter a new password.")
+    email = (body.email or "").strip().lower()
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        # Same generic failure as a wrong code: never reveal whether the
+        # account exists.
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    pin_row = (
+        db.query(VerificationPin)
+        .filter(
+            VerificationPin.user_id == user.id,
+            VerificationPin.purpose == "reset",
+            VerificationPin.used_at.is_(None),
+        )
+        .order_by(VerificationPin.created_at.desc())
+        .first()
+    )
+    if not pin_row:
+        # Same generic failure as an unknown email: a known email with no
+        # live code must be indistinguishable from an unknown one.
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    if pin_row.expires_at < datetime.utcnow():
+        db.delete(pin_row)
+        db.commit()
+        # Same generic failure as an unknown email or no PIN: a distinct
+        # "expired" message would reveal the email is registered and had a
+        # code issued (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+        db.delete(pin_row)
+        db.commit()
+        # Same generic failure as an unknown email: a distinct
+        # "too many attempts" message would reveal the email is registered
+        # and had a live code (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    code = (body.code or "").strip()
+    if not pwd_context.verify(code, pin_row.pin_hash):
+        pin_row.attempts += 1
+        if pin_row.attempts >= VERIFICATION_PIN_MAX_ATTEMPTS:
+            db.delete(pin_row)
+            db.commit()
+            # Same generic failure as an unknown email: a distinct
+            # "too many attempts" message would reveal the email is
+            # registered and had a live code (piekpk review #117).
+            raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+        db.commit()
+        # Same generic failure as an unknown email: a distinct wrong-code
+        # message would reveal the email is registered (piekpk review #117).
+        raise HTTPException(status_code=400, detail=RESET_CODE_GENERIC_FAILURE)
+    db.delete(pin_row)
+    user.hashed_password = pwd_context.hash(body.new_password)
+    db.commit()
+    # A successful reset clears the failed-login counter for this account,
+    # so the user is not still CAPTCHA-gated right after resetting.
+    _clear_failed_logins_for_email(db, email)
+    return {"detail": "Password has been reset. You can now sign in with your new password."}
 
 
 # --- Profile Endpoints ---

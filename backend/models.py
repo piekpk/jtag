@@ -22,6 +22,57 @@ class User(Base):
     facebook_id = Column(String, nullable=True, unique=True)  # Facebook user ID for Login with Facebook
     x_id = Column(String, nullable=True, unique=True)  # X (Twitter) user ID for Sign in with X
     created_at = Column(DateTime, nullable=True, default=datetime.utcnow)
+    email_verified = Column(Boolean, nullable=False, default=False, server_default="0")
+
+
+class VerificationPin(Base):
+    """One-time PIN for email verification (purpose='verify') and, later,
+    password reset (purpose='reset'). PINs are bcrypt-hashed, expire after
+    15 minutes, and allow at most 5 verification attempts. A PIN issued for
+    one purpose never verifies for the other."""
+    __tablename__ = "verification_pins"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True, nullable=False)
+    purpose = Column(String, nullable=False, default="verify")  # verify | reset
+    pin_hash = Column(String, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    attempts = Column(Integer, nullable=False, default=0)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class FailedLoginAttempt(Base):
+    """One row per failed password login, for the CAPTCHA gate (issue #101).
+
+    After CAPTCHA_FAILED_ATTEMPT_THRESHOLD failures for an account (email)
+    or a client IP, /login requires a valid hCaptcha token. A successful
+    login clears the rows for that email and IP.
+    """
+    __tablename__ = "failed_login_attempts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String, index=True, nullable=True)
+    ip_address = Column(String, index=True, nullable=True)
+    attempted_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class PasswordResetPinIssue(Base):
+    """One row per password-reset PIN issued, for the per-email issuance
+    budget (piekpk review #117).
+
+    The PIN row itself is deleted on success, failure, or expiry, so it
+    cannot carry a rolling budget — an attacker could exhaust 5 guesses,
+    get a fresh PIN, and loop forever. These rows survive the PIN:
+    request_password_reset counts them over the last hour and refuses to
+    issue (silently returning success) once the budget is spent. Rows are
+    append-only; old rows are harmless because the count window is rolling.
+    """
+    __tablename__ = "password_reset_pin_issues"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, index=True, nullable=False)
+    issued_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
 # --- Duck Game Models ---
